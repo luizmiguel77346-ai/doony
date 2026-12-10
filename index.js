@@ -1087,18 +1087,16 @@ app.post("/api/help", async (req, res) => {
   const { who, question } = req.body || {};
   if (!question) return res.status(400).json({ error: "Dúvida vazia." });
   try {
-    await sendWebhook(`!gem [Suporte Doony — ${who || "Membro"}] ${question}`);
-    res.json({ ok: true, message: "Pedido enviado para a Gemmie no #general!" });
+    const targetWebhook = process.env.OWWS_HELP_WEBHOOK || EBAH_GENERAL_WEBHOOK;
+    if (!targetWebhook) throw new Error("Nenhum webhook configurado no .env");
+    
+    await fetch(targetWebhook, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: `[Suporte Doony — ${who || "Membro"}] ${question}` }),
+    });
+    res.json({ ok: true, message: "Pedido enviado para a especialista no canal da OWWS!" });
   } catch (err) {
     res.status(500).json({ error: err.message });
-  }
-});
-
-app.listen(PORT, async () => {
-  console.log(`[Web Switch] Listening on port ${PORT}`);
-  try {
-    await applyBotState("running");
-  } catch (err) {
-    console.error("[Doony] Initial start error:", err.message);
   }
 });
