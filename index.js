@@ -1,15 +1,13 @@
-﻿require("dotenv").config();
+require("dotenv").config();
 const fs = require("fs");
 const path = require("path");
+const express = require("express");
 const { Client, GatewayIntentBits, EmbedBuilder } = require("discord.js");
 
-const client = new Client({
-  intents: [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.MessageContent,
-  ],
-});
+const PORT = process.env.PORT || 8000;
+const CONTROL_PIN = process.env.CONTROL_PIN || "mudar-pin-123";
+const EBAH_GENERAL_WEBHOOK = process.env.EBAH_GENERAL_WEBHOOK || "";
+const LUIZ_DISCORD_ID = process.env.LUIZ_DISCORD_ID || "397453152640696332";
 
 const TORN_KEY = process.env.TORN_API_KEY;
 const ALERT_CHANNEL_ID = process.env.ALERT_CHANNEL_ID;
@@ -17,21 +15,25 @@ const BANKER_CHANNEL_ID = process.env.BANKER_CHANNEL_ID;
 const ARMORY_CHANNEL_ID = process.env.ARMORY_CHANNEL_ID;
 const LINKS_FILE = path.join(__dirname, "links.json");
 
+// Estado do bot: "running" | "paused" | "stopped"
+let botState = "running";
+let client = null;
+let monitorIntervals = [];
+let lastActivityAt = null;
+
 // ─── CACHE & WAR & TARGET ALERTS CONFIG ────────────────────────────────────
-const CACHE_TTL_MS = 120 * 1000; // 120s cache for read-heavy commands
+const CACHE_TTL_MS = 120 * 1000;
 const apiCache = new Map();
 
 const MAX_EASY_FF = 2.2;
 const HOSPITAL_ALERT_SECONDS = 300;
 
-// ─── OC MANAGER CONFIG (ported from Torn OC Manager v3.7.7) ──────────────────
+// ─── OC MANAGER CONFIG ──────────────────────────────────────────────────────
 const API_V2 = "https://api.torn.com/v2";
 const CPR_WARN = 70;
-const CPR_CRIT = 60;
 const WEIGHT_HIGH = 25;
 const MIN_PER_DIFF = 2;
 
-// Leader e Co-leader herdam automaticamente acesso a Bank e Armory
 const LEADERSHIP_POSITIONS = ["leader", "co-leader", "coleader"];
 const LEADERSHIP_ROLES = new Set(["leader", "co-leader", "coleader", "co_leader"]);
 
@@ -52,7 +54,7 @@ const FALLBACK_WEIGHTS = {
   GaslightTheWay: { Imitator1: 9.39, Imitator2: 27.46, Imitator3: 41.32, Looter1: 9.39, Looter2: 0, Looter3: 12.42 },
   StageFright: { Enforcer: 15.67, Muscle1: 20.01, Muscle2: 2.66, Muscle3: 9.17, Lookout: 6.19, Sniper: 46.3 },
   SnowBlind: { Hustler: 48.41, Imitator: 34.57, Muscle1: 8.51, Muscle2: 8.51 },
-  PluckingTheLotusPetal: { Robber1: 14.03, Hustler: 14.39, Robber2: 23.68, Muscle: 47.9 },
+  PluckingTheLotusPetal: { Robber1: 14.03, Hustler1: 14.39, Robber2: 23.68, Muscle: 47.9 },
   LeaveNoTrace: { Techie: 29.01, Negotiator: 34.13, Imitator: 36.86 },
   NoReserve: { CarThief: 30.51, Techie: 38.37, Engineer: 31.12 },
   CounterOffer: { Robber: 35.95, Looter: 7.0, Hacker: 12.13, Picklock: 16.54, Engineer: 28.39 },
@@ -275,7 +277,6 @@ async function analyzeFactionOCs() {
     }
 
     const slotDetails = [];
-    const issues = [];
     const blockers = [];
 
     for (const sl of slots) {
@@ -288,21 +289,8 @@ async function analyzeFactionOCs() {
 
       if (uid) assignedIds.add(uid);
 
-      if (!uid) {
-        issues.push(`Open: **${role}**`);
-      } else {
-        if (member && isBlocked(member.status)) {
-          issues.push(`🔴 **${member.name}** (${member.status})`);
-          blockers.push({ name: member.name, status: member.status, desc: member.description });
-        }
-        if (cpr !== null && cpr < CPR_WARN) {
-          const highRisk = weight !== null && weight >= WEIGHT_HIGH;
-          issues.push(
-            `${highRisk ? "🚨" : "⚠️"} **${member?.name || uid}** low CPR (**${cpr}%**) in ${role}${
-              weight ? ` (${weight.toFixed(0)}% wt)` : ""
-            }`
-          );
-        }
+      if (uid && member && isBlocked(member.status)) {
+        blockers.push({ name: member.name, status: member.status, desc: member.description });
       }
 
       const req = sl.item_requirement;
@@ -310,13 +298,8 @@ async function analyzeFactionOCs() {
       if (req) {
         if (!uid) itemStatus = "needed";
         else if (req.is_available) itemStatus = "ok";
-        else if (armory[String(req.id)]) {
-          itemStatus = "armory";
-          issues.push(`🏛 **${member?.name || uid}** needs item loaned from Armory`);
-        } else {
-          itemStatus = "missing";
-          issues.push(`❌ **${member?.name || uid}** MISSING required item!`);
-        }
+        else if (armory[String(req.id)]) itemStatus = "armory";
+        else itemStatus = "missing";
       }
 
       slotDetails.push({ uid, name: member?.name || (uid ? `#${uid}` : "Open"), role, cpr, weight, progress, itemStatus });
@@ -335,9 +318,7 @@ async function analyzeFactionOCs() {
       phase,
       executesAt,
       timeLeft: oc.time_left ?? null,
-      expiredAt: oc.expired_at ?? null,
       slots: slotDetails,
-      issues,
       blockers,
       allFilled,
       allPlanned,
@@ -362,7 +343,6 @@ async function analyzeFactionOCs() {
       name: m.name,
       status: m.status?.state || "Unknown",
       lastOc: lastOcMap[mid] || null,
-      lastAction: m.last_action?.timestamp || 0,
     };
     if (isRecruit(m)) freeRecruits.push(entry);
     else freeMembers.push(entry);
@@ -391,8 +371,6 @@ async function fetchFFStats(targetIds) {
             statsMap[String(item.player_id)] = {
               ff: item.fair_fight ?? null,
               bsHuman: item.bs_estimate_human || "N/A",
-              bsRaw: item.bs_estimate || 0,
-              lastUpdated: item.last_updated || 0,
             };
           }
         }
@@ -412,17 +390,12 @@ async function analyzeRankedWar() {
   const wars = Object.entries(myFac.ranked_wars || {});
 
   const activeEntry = wars.find(([, w]) => w.war && w.war.end === 0);
-  if (!activeEntry) {
-    return { active: false };
-  }
+  if (!activeEntry) return { active: false };
 
   const [warId, warData] = activeEntry;
   const factionIds = Object.keys(warData.factions || {});
   const enemyFacId = factionIds.find((id) => id !== myFacId);
-
-  if (!enemyFacId) {
-    return { active: false };
-  }
+  if (!enemyFacId) return { active: false };
 
   const enemyFac = await fetchV1(`faction/${enemyFacId}?selections=basic`);
   if (enemyFac.error) throw new Error(enemyFac.error.error);
@@ -433,29 +406,19 @@ async function analyzeRankedWar() {
 
   const targets = enemyMembers.map(([id, m]) => {
     const uid = String(id);
-    const scouter = ffStats[uid] || { ff: null, bsHuman: "?", bsRaw: 0 };
-    const state = m.status?.state || "Unknown";
-    const desc = m.status?.description || "";
-    const lastAction = m.last_action?.status || "Offline";
-
+    const scouter = ffStats[uid] || { ff: null, bsHuman: "?" };
     return {
       id: uid,
       name: m.name,
       level: m.level,
-      state,
-      desc,
-      lastAction,
+      state: m.status?.state || "Unknown",
+      desc: m.status?.description || "",
       ff: scouter.ff,
       bsHuman: scouter.bsHuman,
-      bsRaw: scouter.bsRaw,
     };
   });
 
-  targets.sort((a, b) => {
-    const ffA = a.ff !== null ? a.ff : 999;
-    const ffB = b.ff !== null ? b.ff : 999;
-    return ffA - ffB;
-  });
+  targets.sort((a, b) => (a.ff !== null ? a.ff : 999) - (b.ff !== null ? b.ff : 999));
 
   return {
     active: true,
@@ -469,165 +432,165 @@ async function analyzeRankedWar() {
   };
 }
 
-function startMonitors() {
-  if (!ALERT_CHANNEL_ID) {
-    console.log("WARNING: ALERT_CHANNEL_ID not set in .env. Automatic alerts disabled.");
-    return;
-  }
-
-  setInterval(async () => {
-    try {
-      const data = await fetchV1("faction/?selections=chain");
-      if (data.error || !data.chain) return;
-
-      const { current, max, timeout, cooldown } = data.chain;
-      if (current >= 10 && cooldown === 0 && timeout > 0 && timeout <= 90) {
-        const now = Date.now();
-        if (now - lastChainAlert > 60 * 1000) {
-          lastChainAlert = now;
-          const channel = await client.channels.fetch(ALERT_CHANNEL_ID);
-          if (channel) {
-            await channel.send(
-              `🚨 **CHAIN IN DANGER!** Current: **${current}/${max}** — dropping in **${timeout}s**! Someone make a hit now!`
-            );
-          }
-        }
-      }
-    } catch (err) {
-      console.error("Chain monitor error:", err.message);
-    }
-  }, 30 * 1000);
-
-  setInterval(async () => {
-    try {
-      const { stuckOCs, readyOCs, recruitingByDiff } = await analyzeFactionOCs();
-      const channel = await client.channels.fetch(ALERT_CHANNEL_ID);
-      if (!channel) return;
-
-      for (const oc of stuckOCs) {
-        if (!alertedStuck.has(oc.id)) {
-          alertedStuck.add(oc.id);
-          const blockerList = oc.blockers.map((b) => `**${b.name}** (${b.status})`).join(", ");
-          await channel.send(
-            `🚨 **STUCK OC (D${oc.difficulty}):** **${oc.name}** is 100% planned and ready, but blocked by: ${blockerList}!`
-          );
-        }
-      }
-
-      for (const oc of readyOCs) {
-        if (!alertedReady.has(oc.id)) {
-          alertedReady.add(oc.id);
-          await channel.send(
-            `✅ **OC READY (D${oc.difficulty}):** **${oc.name}** has all slots filled and is ready to execute!`
-          );
-        }
-      }
-
-      const lowDiffs = Object.entries(recruitingByDiff).filter(([, count]) => count < MIN_PER_DIFF);
-      if (lowDiffs.length > 0 && Date.now() - lastSpawnWarn > 6 * 3600 * 1000) {
-        lastSpawnWarn = Date.now();
-        const summary = lowDiffs.map(([d, c]) => `D${d} (${c}/${MIN_PER_DIFF})`).join(", ");
-        await channel.send(
-          `⚠️ **OC Spawn Reminder:** Recruiting OCs below minimum threshold in: **${summary}**. Leadership should spawn more scenarios!`
-        );
-      }
-    } catch (err) {
-      console.error("OC 2.0 monitor error:", err.message);
-    }
-  }, 2 * 60 * 1000);
-
-  setInterval(async () => {
-    try {
-      const war = await analyzeRankedWar();
-      if (!war || !war.active) return;
-
-      const channel = await client.channels.fetch(ALERT_CHANNEL_ID);
-      if (!channel) return;
-
-      const now = Math.floor(Date.now() / 1000);
-      if (war.warInfo && war.warInfo.start > now) return;
-
-      const easyTargets = war.targets.filter(
-        (t) => t.ff !== null && t.ff <= MAX_EASY_FF
-      );
-
-      if (!alertedWarStarted.has(war.warId)) {
-        alertedWarStarted.add(war.warId);
-        const topEasy = easyTargets
-          .slice(0, 10)
-          .map(
-            (t) =>
-              `• **[${t.name} [${t.id}]](https://www.torn.com/profiles.php?XID=${t.id})** — FF: **${t.ff.toFixed(2)}** | Est: \`${t.bsHuman}\` (${t.state})`
-          )
-          .join("\n");
-
-        await channel.send(
-          `⚔️ **RANKED WAR STARTED vs ${war.enemyName}!**\n` +
-            `🎯 **Easy Targets (FF <= ${MAX_EASY_FF}):**\n` +
-            (topEasy || "*No targets under FF threshold found yet.*")
-        );
-      }
-
-      for (const t of easyTargets) {
-        const profileLink = `[${t.name} [${t.id}]](https://www.torn.com/profiles.php?XID=${t.id})`;
-        const attackLink = `[ATTACK](https://www.torn.com/loader.php?sid=attack&user2ID=${t.id})`;
-        const landingKey = `${war.warId}-${t.id}-land`;
-        const hospKey = `${war.warId}-${t.id}-hosp`;
-
-        if (t.state === "Okay" && !alertedLanding.has(landingKey)) {
-          alertedLanding.add(landingKey);
-          alertedDischarge.delete(hospKey);
-
-          await channel.send(
-            `🎯 **EASY TARGET LANDED / READY!** ${profileLink} (Lvl ${t.level}) — FF: **${t.ff.toFixed(2)}** | Est: \`${t.bsHuman}\` — ${attackLink}`
-          );
-        }
-
-        if (t.state === "Hospital" && t.desc && !alertedDischarge.has(hospKey)) {
-          const secLeft = parseHospSeconds(t.desc);
-          if (secLeft > 0 && secLeft <= HOSPITAL_ALERT_SECONDS) {
-            alertedDischarge.add(hospKey);
-            alertedLanding.delete(landingKey);
-
-            await channel.send(
-              `🏥 **TARGET DISCHARGE IN ${fmtTime(secLeft)}!** ${profileLink} (Lvl ${t.level}) — FF: **${t.ff.toFixed(2)}** | Est: \`${t.bsHuman}\` — *${t.desc}* — ${attackLink}`
-            );
-          }
-        }
-      }
-    } catch (err) {
-      console.error("War target monitor error:", err.message);
-    }
-  }, 45 * 1000);
+function clearMonitors() {
+  for (const id of monitorIntervals) clearInterval(id);
+  monitorIntervals = [];
 }
 
-// Reúne responsáveis por Bank ou Armory (incluindo Leader e Co-leader automaticamente)
+function startMonitors() {
+  clearMonitors();
+  if (!ALERT_CHANNEL_ID) return;
+
+  monitorIntervals.push(
+    setInterval(async () => {
+      if (botState !== "running" || !client?.isReady()) return;
+      try {
+        const data = await fetchV1("faction/?selections=chain");
+        if (data.error || !data.chain) return;
+
+        const { current, max, timeout, cooldown } = data.chain;
+        if (current >= 10 && cooldown === 0 && timeout > 0 && timeout <= 90) {
+          const now = Date.now();
+          if (now - lastChainAlert > 60 * 1000) {
+            lastChainAlert = now;
+            const channel = await client.channels.fetch(ALERT_CHANNEL_ID);
+            if (channel && botState === "running") {
+              await channel.send(
+                `🚨 **CHAIN IN DANGER!** Current: **${current}/${max}** — dropping in **${timeout}s**! Someone make a hit now!`
+              );
+            }
+          }
+        }
+      } catch (err) {
+        console.error("Chain monitor error:", err.message);
+      }
+    }, 30 * 1000)
+  );
+
+  monitorIntervals.push(
+    setInterval(async () => {
+      if (botState !== "running" || !client?.isReady()) return;
+      try {
+        const { stuckOCs, readyOCs, recruitingByDiff } = await analyzeFactionOCs();
+        const channel = await client.channels.fetch(ALERT_CHANNEL_ID);
+        if (!channel || botState !== "running") return;
+
+        for (const oc of stuckOCs) {
+          if (!alertedStuck.has(oc.id)) {
+            alertedStuck.add(oc.id);
+            const blockerList = oc.blockers.map((b) => `**${b.name}** (${b.status})`).join(", ");
+            await channel.send(
+              `🚨 **STUCK OC (D${oc.difficulty}):** **${oc.name}** is 100% planned and ready, but blocked by: ${blockerList}!`
+            );
+          }
+        }
+
+        for (const oc of readyOCs) {
+          if (!alertedReady.has(oc.id)) {
+            alertedReady.add(oc.id);
+            await channel.send(
+              `✅ **OC READY (D${oc.difficulty}):** **${oc.name}** has all slots filled and is ready to execute!`
+            );
+          }
+        }
+
+        const lowDiffs = Object.entries(recruitingByDiff).filter(([, count]) => count < MIN_PER_DIFF);
+        if (lowDiffs.length > 0 && Date.now() - lastSpawnWarn > 6 * 3600 * 1000) {
+          lastSpawnWarn = Date.now();
+          const summary = lowDiffs.map(([d, c]) => `D${d} (${c}/${MIN_PER_DIFF})`).join(", ");
+          await channel.send(
+            `⚠️ **OC Spawn Reminder:** Recruiting OCs below minimum threshold in: **${summary}**. Leadership should spawn more scenarios!`
+          );
+        }
+      } catch (err) {
+        console.error("OC 2.0 monitor error:", err.message);
+      }
+    }, 2 * 60 * 1000)
+  );
+
+  monitorIntervals.push(
+    setInterval(async () => {
+      if (botState !== "running" || !client?.isReady()) return;
+      try {
+        const war = await analyzeRankedWar();
+        if (!war || !war.active) return;
+
+        const channel = await client.channels.fetch(ALERT_CHANNEL_ID);
+        if (!channel || botState !== "running") return;
+
+        const now = Math.floor(Date.now() / 1000);
+        if (war.warInfo && war.warInfo.start > now) return;
+
+        const easyTargets = war.targets.filter((t) => t.ff !== null && t.ff <= MAX_EASY_FF);
+
+        if (!alertedWarStarted.has(war.warId)) {
+          alertedWarStarted.add(war.warId);
+          const topEasy = easyTargets
+            .slice(0, 10)
+            .map(
+              (t) =>
+                `• **[${t.name} [${t.id}]](https://www.torn.com/profiles.php?XID=${t.id})** — FF: **${t.ff.toFixed(2)}** | Est: \`${t.bsHuman}\` (${t.state})`
+            )
+            .join("\n");
+
+          await channel.send(
+            `⚔️ **RANKED WAR STARTED vs ${war.enemyName}!**\n` +
+              `🎯 **Easy Targets (FF <= ${MAX_EASY_FF}):**\n` +
+              (topEasy || "*No targets under FF threshold found yet.*")
+          );
+        }
+
+        for (const t of easyTargets) {
+          const profileLink = `[${t.name} [${t.id}]](https://www.torn.com/profiles.php?XID=${t.id})`;
+          const attackLink = `[ATTACK](https://www.torn.com/loader.php?sid=attack&user2ID=${t.id})`;
+          const landingKey = `${war.warId}-${t.id}-land`;
+          const hospKey = `${war.warId}-${t.id}-hosp`;
+
+          if (t.state === "Okay" && !alertedLanding.has(landingKey)) {
+            alertedLanding.add(landingKey);
+            alertedDischarge.delete(hospKey);
+            await channel.send(
+              `🎯 **EASY TARGET LANDED / READY!** ${profileLink} (Lvl ${t.level}) — FF: **${t.ff.toFixed(2)}** | Est: \`${t.bsHuman}\` — ${attackLink}`
+            );
+          }
+
+          if (t.state === "Hospital" && t.desc && !alertedDischarge.has(hospKey)) {
+            const secLeft = parseHospSeconds(t.desc);
+            if (secLeft > 0 && secLeft <= HOSPITAL_ALERT_SECONDS) {
+              alertedDischarge.add(hospKey);
+              alertedLanding.delete(landingKey);
+              await channel.send(
+                `🏥 **TARGET DISCHARGE IN ${fmtTime(secLeft)}!** ${profileLink} (Lvl ${t.level}) — FF: **${t.ff.toFixed(2)}** | Est: \`${t.bsHuman}\` — *${t.desc}* — ${attackLink}`
+              );
+            }
+          }
+        }
+      } catch (err) {
+        console.error("War target monitor error:", err.message);
+      }
+    }, 45 * 1000)
+  );
+}
+
 function collectHandlers(membersMap, links, posKeywords, roleSet) {
   const matchedIds = new Set();
-
   for (const [tornId, m] of Object.entries(membersMap)) {
     const idStr = String(tornId);
     const pos = (m.position || "").toLowerCase();
     const regRole = (links[idStr]?.role || "").toLowerCase();
-
     const isLeadership =
       LEADERSHIP_POSITIONS.some((k) => pos === k || pos.includes("leader")) ||
       LEADERSHIP_ROLES.has(regRole);
-    const byPos = posKeywords.some((k) => pos.includes(k));
-    const byRole = roleSet.has(regRole);
-
-    if (isLeadership || byPos || byRole) {
+    if (isLeadership || posKeywords.some((k) => pos.includes(k)) || roleSet.has(regRole)) {
       matchedIds.add(idStr);
     }
   }
-
   for (const [tornId, info] of Object.entries(links)) {
     const regRole = (info.role || "").toLowerCase();
     if (LEADERSHIP_ROLES.has(regRole) || roleSet.has(regRole)) {
       matchedIds.add(String(tornId));
     }
   }
-
   return matchedIds;
 }
 
@@ -637,22 +600,19 @@ async function handleFactionPetition(message, category, requestType, details) {
 
   const links = loadLinks();
   const membersMap = data.members || {};
-
   const isArmory = category === "armory";
   const handlerIds = isArmory
     ? collectHandlers(membersMap, links, ARMORY_POSITIONS, ARMORY_ROLES)
     : collectHandlers(membersMap, links, BANKER_POSITIONS, BANKER_ROLES);
 
   if (handlerIds.size === 0) {
-    const hint = isArmory ? "`!link <id>_armory`" : "`!link <id>_banker`";
     return message.reply(
-      `⚠️ No faction members currently hold a ${category} or Leadership role in Torn or registered via ${hint}.`
+      `⚠️ No faction members currently hold a ${category} or Leadership role in Torn or registered via \`!link\`.`
     );
   }
 
   const pings = [];
   const statusLines = [];
-
   for (const tornId of handlerIds) {
     const m = membersMap[tornId];
     const linkInfo = links[tornId];
@@ -661,17 +621,10 @@ async function handleFactionPetition(message, category, requestType, details) {
     const name = m?.name || linkInfo?.tornName || `ID ${tornId}`;
     const roleLabel = linkInfo?.role
       ? `${m?.position || "Member"} • role: \`${formatRoleLabel(linkInfo.role)}\``
-      : (m?.position || "Member");
-
+      : m?.position || "Member";
     if (linkInfo?.discordId) pings.push(`<@${linkInfo.discordId}>`);
     statusLines.push(`${icon} **${name} [${tornId}]** — *${roleLabel}* (${status})`);
   }
-
-  const fallbackExample = isArmory ? "`!link <torn_id>_armory`" : "`!link <torn_id>_banker`";
-  const pingText =
-    pings.length > 0
-      ? pings.join(" ")
-      : `*(No handlers linked via ${fallbackExample} yet)*`;
 
   const embed = new EmbedBuilder()
     .setTitle(`${isArmory ? "🏛️" : "💸"} Faction ${requestType} Request`)
@@ -682,10 +635,7 @@ async function handleFactionPetition(message, category, requestType, details) {
     )
     .setColor(isArmory ? 0xe67e22 : 0x2ecc71);
 
-  const configuredChannelId = isArmory
-    ? (ARMORY_CHANNEL_ID || BANKER_CHANNEL_ID)
-    : BANKER_CHANNEL_ID;
-
+  const configuredChannelId = isArmory ? ARMORY_CHANNEL_ID || BANKER_CHANNEL_ID : BANKER_CHANNEL_ID;
   let targetChannel = message.channel;
   let routedToDedicated = false;
   if (configuredChannelId) {
@@ -695,13 +645,11 @@ async function handleFactionPetition(message, category, requestType, details) {
         targetChannel = ch;
         routedToDedicated = true;
       }
-    } catch {
-      // Fallback to current channel if channel is unreachable
-    }
+    } catch {}
   }
 
   await targetChannel.send({
-    content: `🔔 ${pingText} — **${requestType}** requested!`,
+    content: `🔔 ${pings.length ? pings.join(" ") : ""} — **${requestType}** requested!`,
     embeds: [embed],
   });
 
@@ -712,422 +660,445 @@ async function handleFactionPetition(message, category, requestType, details) {
 
 function buildHelpEmbed(sector) {
   const s = (sector || "").toLowerCase();
-
   if (s === "bal" || s === "balance" || s === "bank" || s === "banking" || s === "armory") {
     return new EmbedBuilder()
-      .setTitle("💸 Help — Balance, Banking & Armory (`!help-bal`)")
+      .setTitle("💸 Help — Balance, Banking & Armory")
       .setDescription(
-        "• `!link <torn_id>` — Links your Torn ID to your Discord account.\n" +
-          "• `!link <torn_id>_<role>` — Links your ID and registers your role (e.g., `!link 2985450_leader`, `_banker`, `_armory`).\n" +
-          "• `!withdraw [details]` *(or `!withdrawal`)* — Sends a withdrawal request to Bankers & Leadership.\n" +
-          "• `!bal [details]` *(or `!balance`)* — Requests a balance check or payout.\n" +
-          "• `!armory [items]` *(or `!armoryreq`)* — Requests items or restock from Armory Managers & Leadership."
+        "• `!link <torn_id>` — Links your Torn ID.\n" +
+          "• `!link <torn_id>_<role>` — Links ID & role (`_leader`, `_banker`, `_armory`).\n" +
+          "• `!withdraw [details]` — Withdrawal request.\n" +
+          "• `!bal [details]` — Balance check / payout.\n" +
+          "• `!armory [items]` — Armory request."
       )
       .setColor(0x2ecc71);
   }
-
   if (s === "war" || s === "wars" || s === "targets") {
     return new EmbedBuilder()
-      .setTitle("⚔️ Help — Ranked War & Targets (`!help-war`)")
-      .setDescription(
-        "• `!war` — Lists all enemy members in the active Ranked War sorted by lowest Fair Fight (FF), with status, hospital timer, and FF Scouter estimates *(cached 120s)*.\n" +
-          "• `!targets` *(or `!war okay`)* — Shows only enemy targets currently `Okay` to hit *(cached 120s)*."
-      )
+      .setTitle("⚔️ Help — Ranked War & Targets")
+      .setDescription("• `!war` — Enemy members sorted by lowest FF.\n• `!targets` — Only `Okay` targets.")
       .setColor(0xe74c3c);
   }
-
-  if (s === "oc" || s === "ocs" || s === "crime" || s === "crimes") {
+  if (s === "oc" || s === "ocs") {
     return new EmbedBuilder()
-      .setTitle("🕵️ Help — OC 2.0 (`!help-oc`)")
-      .setDescription(
-        "• `!oc` — Shows active OC 2.0 crimes, open slots, stuck OCs, free members, recruits, and counts per difficulty.\n" +
-          "• `!ocfree` — Lists free eligible members (sorted longest since last OC) and separates Recruits.\n" +
-          "• `!ocstats` — Shows win rate, total respect earned, and results by OC scenario."
-      )
+      .setTitle("🕵️ Help — OC 2.0")
+      .setDescription("• `!oc` — Active OCs.\n• `!ocfree` — Available members.\n• `!ocstats` — Win rate & respect.")
       .setColor(0xe8973f);
   }
-
-  if (s === "misc" || s === "chain" || s === "fac" || s === "faction" || s === "player") {
-    return new EmbedBuilder()
-      .setTitle("⛓️ Help — Chain, Faction & Player (`!help-misc`)")
-      .setDescription(
-        "• `!chain` — Shows current chain count, multiplier, and time left.\n" +
-          "• `!fac` — Quick summary of faction respect, total members, and online/hospital/traveling counts *(cached 120s)*.\n" +
-          "• `!torn <id>` — Looks up basic player info by Torn ID *(cached 120s)*."
-      )
-      .setColor(0x3498db);
-  }
-
   return new EmbedBuilder()
     .setTitle("🤖 Doony — Command Sectors")
-    .setDescription(
-      "Use a sector command for details:\n" +
-        "• `!help-bal` — Balance, linking, withdrawals & armory\n" +
-        "• `!help-war` — Ranked War & easy targets\n" +
-        "• `!help-oc` — OC 2.0 dashboard, free members & stats\n" +
-        "• `!help-misc` — Chain, faction summary & player lookup"
-    )
+    .setDescription("• `!help-bal` • `!help-war` • `!help-oc` • `!chain` • `!fac` • `!torn <id>`")
     .setColor(0x9b59b6);
 }
 
-client.once("clientReady", async () => {
-  await loadRoleWeights();
-  console.log(`Logged in as ${client.user.tag} — OC 2.0, Cache & Ranked War Monitors active!`);
-  startMonitors();
-});
+function createDiscordClient() {
+  const c = new Client({
+    intents: [
+      GatewayIntentBits.Guilds,
+      GatewayIntentBits.GuildMessages,
+      GatewayIntentBits.MessageContent,
+    ],
+  });
 
-client.on("messageCreate", async (message) => {
-  if (message.author.bot) return;
-  const content = message.content.trim();
-  if (!content.startsWith("!") && !content.startsWith("/")) return;
+  c.once("clientReady", async () => {
+    await loadRoleWeights();
+    lastActivityAt = new Date().toISOString();
+    console.log(`[Doony] Logged in as ${c.user.tag}`);
+    if (botState === "running") startMonitors();
+  });
 
-  const args = content.slice(1).split(/\s+/);
-  const rawFirst = args[0].toLowerCase();
+  c.on("messageCreate", async (message) => {
+    if (botState !== "running") return;
+    if (message.author.bot) return;
+    const content = message.content.trim();
+    if (!content.startsWith("!") && !content.startsWith("/")) return;
 
-  // Supports !help, !help-bal, !help bal, !help-war, !help war, etc.
-  if (rawFirst === "help" || rawFirst.startsWith("help-") || rawFirst.startsWith("help_")) {
-    let sector = "";
-    if (rawFirst.startsWith("help-") || rawFirst.startsWith("help_")) {
-      sector = rawFirst.slice(5);
-    } else if (args[1]) {
-      sector = args[1].replace(/^[-_]+/, "");
-    }
-    return message.reply({ embeds: [buildHelpEmbed(sector)] });
-  }
+    lastActivityAt = new Date().toISOString();
+    const args = content.slice(1).split(/\s+/);
+    const rawFirst = args[0].toLowerCase();
 
-  const cmd = rawFirst;
-
-  // !link <torn_id> ou !link <torn_id>_<role> (ex: !link 2985450_leader)
-  if (cmd === "link") {
-    const rawParam = args[1] || "";
-    const match = rawParam.match(/^(\d+)(?:_([a-zA-Z0-9_-]+))?$/);
-    if (!match) {
-      return message.reply(
-        "Usage: `!link <torn_id>` or `!link <torn_id>_<role>` (example: `!link 2985450_leader`)"
-      );
+    if (rawFirst === "help" || rawFirst.startsWith("help-") || rawFirst.startsWith("help_")) {
+      let sector = "";
+      if (rawFirst.startsWith("help-") || rawFirst.startsWith("help_")) sector = rawFirst.slice(5);
+      else if (args[1]) sector = args[1].replace(/^[-_]+/, "");
+      return message.reply({ embeds: [buildHelpEmbed(sector)] });
     }
 
-    const tornId = match[1];
-    const role = match[2] ? match[2].toLowerCase() : null;
-    const links = loadLinks();
-    const existing = links[tornId] || { discordId: null, role: null, tornName: null };
+    const cmd = rawFirst;
 
-    let resolvedName = existing.tornName || message.member?.displayName || message.author.username;
-    try {
-      const userData = await fetchV1(`user/${tornId}?selections=basic`);
-      if (userData && !userData.error && userData.name) {
-        resolvedName = userData.name;
-      }
-    } catch {
-      // Mantém fallback do nome caso a consulta externa falhe
+    if (cmd === "link") {
+      const match = (args[1] || "").match(/^(\d+)(?:_([a-zA-Z0-9_-]+))?$/);
+      if (!match) return message.reply("Usage: `!link <torn_id>` or `!link <torn_id>_<role>`");
+      const tornId = match[1];
+      const role = match[2] ? match[2].toLowerCase() : null;
+      const links = loadLinks();
+      const existing = links[tornId] || { discordId: null, role: null, tornName: null };
+      let resolvedName = existing.tornName || message.member?.displayName || message.author.username;
+      try {
+        const userData = await fetchV1(`user/${tornId}?selections=basic`);
+        if (userData && !userData.error && userData.name) resolvedName = userData.name;
+      } catch {}
+      const finalRole = role !== null ? role : existing.role;
+      links[tornId] = { discordId: message.author.id, role: finalRole, tornName: resolvedName };
+      saveLinks(links);
+      const displayTag = finalRole ? `**${resolvedName} - ${formatRoleLabel(finalRole)}**` : `**${resolvedName}**`;
+      return message.reply(`✅ Linked Torn ID **[${tornId}]** to ${displayTag}!`);
     }
 
-    const finalRole = role !== null ? role : existing.role;
-    links[tornId] = {
-      discordId: message.author.id,
-      role: finalRole,
-      tornName: resolvedName,
-    };
-    saveLinks(links);
-
-    const displayTag = finalRole
-      ? `**${resolvedName} - ${formatRoleLabel(finalRole)}**`
-      : `**${resolvedName}**`;
-
-    return message.reply(`✅ Linked Torn ID **[${tornId}]** to ${displayTag}!`);
-  }
-
-  if (cmd === "withdrawal" || cmd === "withdraw") {
-    const details = args.slice(1).join(" ") || "No amount specified";
-    return handleFactionPetition(message, "bank", "Withdrawal", details);
-  }
-
-  if (cmd === "balance" || cmd === "bal") {
-    const details = args.slice(1).join(" ") || "Balance check / payout request";
-    return handleFactionPetition(message, "bank", "Balance", details);
-  }
-
-  if (cmd === "armory" || cmd === "armoryreq") {
-    const details = args.slice(1).join(" ") || "Armory item / restock request";
-    return handleFactionPetition(message, "armory", "Armory", details);
-  }
-
-  if (cmd === "war" || cmd === "targets") {
-    const onlyOkay =
-      cmd === "targets" ||
-      args[1]?.toLowerCase() === "okay" ||
-      args[1]?.toLowerCase() === "targets";
-
-    const cacheKey = `war:${onlyOkay ? "okay" : "all"}`;
-    const cachedEmbed = getCached(cacheKey);
-    if (cachedEmbed) {
-      return message.reply({ embeds: [cachedEmbed] });
+    if (cmd === "withdrawal" || cmd === "withdraw") {
+      return handleFactionPetition(message, "bank", "Withdrawal", args.slice(1).join(" ") || "No amount specified");
+    }
+    if (cmd === "balance" || cmd === "bal") {
+      return handleFactionPetition(message, "bank", "Balance", args.slice(1).join(" ") || "Balance check / payout request");
+    }
+    if (cmd === "armory" || cmd === "armoryreq") {
+      return handleFactionPetition(message, "armory", "Armory", args.slice(1).join(" ") || "Armory item / restock request");
     }
 
-    try {
-      const war = await analyzeRankedWar();
-      if (!war.active) {
-        return message.reply("🕊️ No active or scheduled Ranked War found right now.");
-      }
+    if (cmd === "war" || cmd === "targets") {
+      const onlyOkay = cmd === "targets" || ["okay", "targets"].includes(args[1]?.toLowerCase());
+      const cacheKey = `war:${onlyOkay ? "okay" : "all"}`;
+      const cachedEmbed = getCached(cacheKey);
+      if (cachedEmbed) return message.reply({ embeds: [cachedEmbed] });
 
-      const now = Math.floor(Date.now() / 1000);
-      const isScheduled = war.warInfo.start > now;
-      const statusBanner = isScheduled
-        ? `⏳ Starts in **${fmtTime(war.warInfo.start - now)}**`
-        : `⚔️ Score: **${war.myScore.toLocaleString()}** vs **${war.enemyScore.toLocaleString()}** (Target: ${war.warInfo.target.toLocaleString()})`;
+      try {
+        const war = await analyzeRankedWar();
+        if (!war.active) return message.reply("🕊️ No active or scheduled Ranked War found right now.");
+        const now = Math.floor(Date.now() / 1000);
+        const statusBanner =
+          war.warInfo.start > now
+            ? `⏳ Starts in **${fmtTime(war.warInfo.start - now)}**`
+            : `⚔️ Score: **${war.myScore.toLocaleString()}** vs **${war.enemyScore.toLocaleString()}** (Target: ${war.warInfo.target.toLocaleString()})`;
 
-      let list = war.targets;
-      if (onlyOkay) {
-        list = list.filter((t) => t.state === "Okay");
-      }
+        let list = onlyOkay ? war.targets.filter((t) => t.state === "Okay") : war.targets;
+        if (list.length === 0) return message.reply(`No enemy members currently **Okay** in **${war.enemyName}**.`);
 
-      if (list.length === 0) {
-        return message.reply(`No enemy members currently **Okay** in **${war.enemyName}**.`);
-      }
-
-      const lines = list.slice(0, 30).map((t) => {
-        const stateIcon =
-          t.state === "Okay"
-            ? "🟢"
-            : t.state === "Hospital"
-            ? "🏥"
-            : t.state === "Traveling" || t.state === "Abroad"
-            ? "✈️"
-            : "🔴";
-
-        const ffStr = t.ff !== null ? `**${t.ff.toFixed(2)}**` : "`?`";
-        const hospTimer =
-          t.state === "Hospital" && t.desc
-            ? ` *(${t.desc.replace("In hospital for ", "")})*`
-            : "";
-
-        return `${stateIcon} **[${t.name} [${t.id}]](https://www.torn.com/profiles.php?XID=${t.id})** (Lvl ${t.level}) — FF: ${ffStr} | Est: \`${t.bsHuman}\`${hospTimer}`;
-      });
-
-      const extraCount = list.length > 30 ? `\n*...and ${list.length - 30} more targets.*` : "";
-
-      const embed = new EmbedBuilder()
-        .setTitle(`⚔️ Ranked War vs ${war.enemyName} [${war.enemyId}]`)
-        .setDescription(
-          `${statusBanner}\n` +
-            `**Showing:** ${onlyOkay ? "Available Targets (`Okay` only)" : `All Enemy Members (${war.targets.length})`} — Sorted by lowest FF\n\n` +
-            lines.join("\n") +
-            extraCount
-        )
-        .setColor(onlyOkay ? 0x2ecc71 : 0xe74c3c)
-        .setFooter({ text: "FF & Estimates via FF Scouter (Proxy: Bot Owner) • Cached 120s" });
-
-      setCached(cacheKey, embed);
-      return message.reply({ embeds: [embed] });
-    } catch (err) {
-      return message.reply(`Ranked War Error: ${err.message}`);
-    }
-  }
-
-  if (cmd === "oc") {
-    try {
-      const { activeOCs, stuckOCs, freeMembers, freeRecruits, recruitingByDiff, now } =
-        await analyzeFactionOCs();
-
-      if (activeOCs.length === 0) {
-        return message.reply("No active Organised Crimes 2.0 found.");
-      }
-
-      const openSlotsCount = activeOCs.reduce(
-        (acc, oc) => acc + oc.slots.filter((s) => !s.uid).length,
-        0
-      );
-      const diffText =
-        Object.keys(recruitingByDiff)
-          .sort((a, b) => Number(a) - Number(b))
-          .map((d) => `D${d}: ${recruitingByDiff[d]}`)
-          .join(" · ") || "None";
-
-      const ocBlocks = activeOCs.slice(0, 8).map((oc) => {
-        const badge =
-          stuckOCs.some((s) => s.id === oc.id)
-            ? "🚨 STUCK"
-            : oc.phase === "ready"
-            ? "✅ READY"
-            : oc.phase === "planning"
-            ? "⏳ PLANNING"
-            : "🔍 RECRUITING";
-
-        const timer = oc.executesAt
-          ? `Executes in **${fmtTime(oc.executesAt - now)}**`
-          : oc.timeLeft > 0
-          ? `~${fmtTime(oc.timeLeft)} left`
-          : `${oc.slots.filter((s) => !s.uid).length} open slot(s)`;
-
-        const slotLines = oc.slots
-          .map((s) => {
-            const cprStr = s.cpr !== null ? `${s.cpr}%` : "?";
-            const wStr = s.weight !== null ? ` (${s.weight.toFixed(0)}% wt)` : "";
-            const warn = s.cpr !== null && s.cpr < CPR_WARN && s.uid ? " ⚠️" : "";
-            const item =
-              s.itemStatus === "missing"
-                ? " ❌Item"
-                : s.itemStatus === "armory"
-                ? " 🏛Armory"
-                : "";
-            return `• \`${s.role}\`: **${s.name}** — CPR: ${cprStr}${wStr}${warn}${item}`;
-          })
-          .join("\n");
-
-        return `**${oc.name}** (D${oc.difficulty}) [${badge}] — ${timer}\n${slotLines}`;
-      });
-
-      const embed = new EmbedBuilder()
-        .setTitle("⚔ Faction OC 2.0 Dashboard")
-        .setDescription(
-          `**Active:** ${activeOCs.length} | **Open Slots:** ${openSlotsCount} | **Stuck:** ${stuckOCs.length} | **Free Members:** ${freeMembers.length} *(+${freeRecruits.length} recruits)*\n` +
-            `**Recruiting / Diff:** ${diffText}\n\n` +
-            ocBlocks.join("\n\n")
-        )
-        .setColor(stuckOCs.length > 0 ? 0xe74c3c : 0xe8973f);
-
-      return message.reply({ embeds: [embed] });
-    } catch (err) {
-      return message.reply(`OC 2.0 Error: ${err.message}`);
-    }
-  }
-
-  if (cmd === "ocfree") {
-    try {
-      const { freeMembers, freeRecruits, now } = await analyzeFactionOCs();
-
-      const memberLines = freeMembers.map((m) => {
-        const lastOcStr = m.lastOc
-          ? `Last OC: *${m.lastOc.name}* (${fmtTime(now - m.lastOc.executed_at)} ago)`
-          : "*No OC record*";
-        return `• **${m.name}** (${m.status}) — ${lastOcStr}`;
-      });
-
-      const recruitLines = freeRecruits.map((r) => `• ${r.name} *(Recruit — ineligible)*`);
-
-      const embed = new EmbedBuilder()
-        .setTitle(`👥 Available Members for OC (${freeMembers.length})`)
-        .setDescription(
-          (memberLines.length > 0 ? memberLines.join("\n") : "All eligible members are currently in an OC!") +
-            (recruitLines.length > 0
-              ? `\n\n**🚧 Recruits (${recruitLines.length}):**\n${recruitLines.join("\n")}`
-              : "")
-        )
-        .setColor(0x5cbf7f);
-
-      return message.reply({ embeds: [embed] });
-    } catch (err) {
-      return message.reply(`OC 2.0 Error: ${err.message}`);
-    }
-  }
-
-  if (cmd === "ocstats") {
-    try {
-      const { crimes } = await analyzeFactionOCs();
-      const completed = crimes.filter((oc) =>
-        ["successful", "success", "failure", "failed", "expired"].includes(
-          (oc.status || "").toLowerCase()
-        )
-      );
-
-      if (completed.length === 0) {
-        return message.reply("No completed OC history found yet.");
-      }
-
-      let succ = 0,
-        fail = 0,
-        exp = 0,
-        totalRespect = 0;
-      const byScenario = {};
-
-      for (const oc of completed) {
-        const st = (oc.status || "").toLowerCase();
-        const name = oc.name || "Unknown";
-        if (!byScenario[name]) byScenario[name] = { s: 0, f: 0, e: 0 };
-
-        if (st.startsWith("suc")) {
-          succ++;
-          byScenario[name].s++;
-          totalRespect += Number(oc.rewards?.respect || 0);
-        } else if (st.startsWith("fail")) {
-          fail++;
-          byScenario[name].f++;
-        } else {
-          exp++;
-          byScenario[name].e++;
-        }
-      }
-
-      const rate = succ + fail > 0 ? Math.round((succ / (succ + fail)) * 100) : 0;
-      const scenLines = Object.entries(byScenario)
-        .sort((a, b) => b[1].s + b[1].f - (a[1].s + a[1].f))
-        .slice(0, 10)
-        .map(([name, c]) => {
-          const r = c.s + c.f > 0 ? Math.round((c.s / (c.s + c.f)) * 100) : 0;
-          return `• **${name}**: **${r}%** (${c.s}W / ${c.f}L / ${c.e}E)`;
+        const lines = list.slice(0, 30).map((t) => {
+          const icon = t.state === "Okay" ? "🟢" : t.state === "Hospital" ? "🏥" : t.state === "Traveling" || t.state === "Abroad" ? "✈️" : "🔴";
+          const ffStr = t.ff !== null ? `**${t.ff.toFixed(2)}**` : "`?`";
+          const hospTimer = t.state === "Hospital" && t.desc ? ` *(${t.desc.replace("In hospital for ", "")})*` : "";
+          return `${icon} **[${t.name} [${t.id}]](https://www.torn.com/profiles.php?XID=${t.id})** (Lvl ${t.level}) — FF: ${ffStr} | Est: \`${t.bsHuman}\`${hospTimer}`;
         });
 
-      const embed = new EmbedBuilder()
-        .setTitle(`📊 OC Analytics (Last ${completed.length} Completed OCs)`)
-        .setDescription(
-          `**Overall Win Rate:** **${rate}%** (${succ}W / ${fail}L / ${exp}E)\n` +
-            `**Total Respect Earned:** ⭐ **${totalRespect.toLocaleString()}**\n\n` +
-            `**By Scenario:**\n${scenLines.join("\n")}`
-        )
-        .setColor(0xd9b85c);
-
-      return message.reply({ embeds: [embed] });
-    } catch (err) {
-      return message.reply(`OC 2.0 Error: ${err.message}`);
-    }
-  }
-
-  if (cmd === "chain") {
-    const data = await fetchV1("faction/?selections=chain");
-    if (data.error) return message.reply(`API Error: ${data.error.error}`);
-    const c = data.chain;
-    if (c.current === 0) return message.reply("No active chain at the moment.");
-    return message.reply(
-      `⛓️ **Chain:** ${c.current}/${c.max} | Multiplier: **${c.modifier}x** | Time left: **${c.timeout}s**`
-    );
-  }
-
-  if (cmd === "fac") {
-    const cachedText = getCached("fac:summary");
-    if (cachedText) {
-      return message.reply(cachedText);
+        const embed = new EmbedBuilder()
+          .setTitle(`⚔️ Ranked War vs ${war.enemyName} [${war.enemyId}]`)
+          .setDescription(`${statusBanner}\n\n${lines.join("\n")}`)
+          .setColor(onlyOkay ? 0x2ecc71 : 0xe74c3c);
+        setCached(cacheKey, embed);
+        return message.reply({ embeds: [embed] });
+      } catch (err) {
+        return message.reply(`Ranked War Error: ${err.message}`);
+      }
     }
 
-    const data = await fetchV1("faction/?selections=basic");
-    if (data.error) return message.reply(`API Error: ${data.error.error}`);
-
-    const members = Object.values(data.members || {});
-    const online = members.filter((m) => m.last_action?.status === "Online").length;
-    const hospital = members.filter((m) => m.status?.state === "Hospital").length;
-    const traveling = members.filter((m) => m.status?.state === "Traveling").length;
-
-    const replyText =
-      `🏛️ **${data.name}** | Respect: **${data.respect.toLocaleString()}** | Members: **${members.length}** (🟢 ${online} online | 🏥 ${hospital} hospital | ✈️ ${traveling} traveling)`;
-    setCached("fac:summary", replyText);
-    return message.reply(replyText);
-  }
-
-  if (cmd === "torn") {
-    const userId = args[1] || "";
-    const cacheKey = `torn:${userId}`;
-    const cachedText = getCached(cacheKey);
-    if (cachedText) {
-      return message.reply(cachedText);
+    if (cmd === "oc") {
+      try {
+        const { activeOCs, stuckOCs, freeMembers, freeRecruits, recruitingByDiff, now } = await analyzeFactionOCs();
+        if (!activeOCs.length) return message.reply("No active Organised Crimes 2.0 found.");
+        const openSlotsCount = activeOCs.reduce((acc, oc) => acc + oc.slots.filter((s) => !s.uid).length, 0);
+        const diffText = Object.keys(recruitingByDiff).sort((a, b) => Number(a) - Number(b)).map((d) => `D${d}: ${recruitingByDiff[d]}`).join(" · ") || "None";
+        const ocBlocks = activeOCs.slice(0, 8).map((oc) => {
+          const badge = stuckOCs.some((s) => s.id === oc.id) ? "🚨 STUCK" : oc.phase === "ready" ? "✅ READY" : oc.phase === "planning" ? "⏳ PLANNING" : "🔍 RECRUITING";
+          const timer = oc.executesAt ? `Executes in **${fmtTime(oc.executesAt - now)}**` : oc.timeLeft > 0 ? `~${fmtTime(oc.timeLeft)} left` : `${oc.slots.filter((s) => !s.uid).length} open slot(s)`;
+          const slotLines = oc.slots.map((s) => `• \`${s.role}\`: **${s.name}** — CPR: ${s.cpr !== null ? `${s.cpr}%` : "?"}`).join("\n");
+          return `**${oc.name}** (D${oc.difficulty}) [${badge}] — ${timer}\n${slotLines}`;
+        });
+        const embed = new EmbedBuilder()
+          .setTitle("⚔ Faction OC 2.0 Dashboard")
+          .setDescription(`**Active:** ${activeOCs.length} | **Open Slots:** ${openSlotsCount} | **Stuck:** ${stuckOCs.length} | **Free:** ${freeMembers.length} (+${freeRecruits.length} recruits)\n**Recruiting:** ${diffText}\n\n${ocBlocks.join("\n\n")}`)
+          .setColor(stuckOCs.length > 0 ? 0xe74c3c : 0xe8973f);
+        return message.reply({ embeds: [embed] });
+      } catch (err) {
+        return message.reply(`OC 2.0 Error: ${err.message}`);
+      }
     }
 
-    const data = await fetchV1(`user/${userId}?selections=basic`);
-    if (data.error) return message.reply(`API Error: ${data.error.error}`);
+    if (cmd === "ocfree") {
+      try {
+        const { freeMembers, freeRecruits, now } = await analyzeFactionOCs();
+        const memberLines = freeMembers.map((m) => `• **${m.name}** (${m.status}) — ${m.lastOc ? `Last OC: *${m.lastOc.name}* (${fmtTime(now - m.lastOc.executed_at)} ago)` : "*No OC record*"}`);
+        const recruitLines = freeRecruits.map((r) => `• ${r.name} *(Recruit — ineligible)*`);
+        const embed = new EmbedBuilder()
+          .setTitle(`👥 Available Members for OC (${freeMembers.length})`)
+          .setDescription((memberLines.length ? memberLines.join("\n") : "All eligible members are in an OC!") + (recruitLines.length ? `\n\n**🚧 Recruits (${recruitLines.length}):**\n${recruitLines.join("\n")}` : ""))
+          .setColor(0x5cbf7f);
+        return message.reply({ embeds: [embed] });
+      } catch (err) {
+        return message.reply(`OC 2.0 Error: ${err.message}`);
+      }
+    }
 
-    const replyText =
-      `**${data.name} [${data.player_id}]** — Level ${data.level} | Status: ${data.status?.description || "N/A"}`;
-    setCached(cacheKey, replyText);
-    return message.reply(replyText);
+    if (cmd === "ocstats") {
+      try {
+        const { crimes } = await analyzeFactionOCs();
+        const completed = crimes.filter((oc) => ["successful", "success", "failure", "failed", "expired"].includes((oc.status || "").toLowerCase()));
+        if (!completed.length) return message.reply("No completed OC history found yet.");
+        let succ = 0, fail = 0, exp = 0, totalRespect = 0;
+        for (const oc of completed) {
+          const st = (oc.status || "").toLowerCase();
+          if (st.startsWith("suc")) { succ++; totalRespect += Number(oc.rewards?.respect || 0); }
+          else if (st.startsWith("fail")) fail++;
+          else exp++;
+        }
+        const rate = succ + fail > 0 ? Math.round((succ / (succ + fail)) * 100) : 0;
+        return message.reply(`📊 **OC Stats (${completed.length}):** Win rate **${rate}%** (${succ}W / ${fail}L / ${exp}E) | Respect: ⭐ **${totalRespect.toLocaleString()}**`);
+      } catch (err) {
+        return message.reply(`OC 2.0 Error: ${err.message}`);
+      }
+    }
+
+    if (cmd === "chain") {
+      const data = await fetchV1("faction/?selections=chain");
+      if (data.error) return message.reply(`API Error: ${data.error.error}`);
+      const c = data.chain;
+      if (!c || c.current === 0) return message.reply("No active chain at the moment.");
+      return message.reply(`⛓️ **Chain:** ${c.current}/${c.max} | Multiplier: **${c.modifier}x** | Time left: **${c.timeout}s**`);
+    }
+
+    if (cmd === "fac") {
+      const cachedText = getCached("fac:summary");
+      if (cachedText) return message.reply(cachedText);
+      const data = await fetchV1("faction/?selections=basic");
+      if (data.error) return message.reply(`API Error: ${data.error.error}`);
+      const members = Object.values(data.members || {});
+      const online = members.filter((m) => m.last_action?.status === "Online").length;
+      const hospital = members.filter((m) => m.status?.state === "Hospital").length;
+      const traveling = members.filter((m) => m.status?.state === "Traveling").length;
+      const replyText = `🏛️ **${data.name}** | Respect: **${data.respect.toLocaleString()}** | Members: **${members.length}** (🟢 ${online} online | 🏥 ${hospital} hospital | ✈️ ${traveling} traveling)`;
+      setCached("fac:summary", replyText);
+      return message.reply(replyText);
+    }
+
+    if (cmd === "torn") {
+      const userId = args[1] || "";
+      const cacheKey = `torn:${userId}`;
+      const cachedText = getCached(cacheKey);
+      if (cachedText) return message.reply(cachedText);
+      const data = await fetchV1(`user/${userId}?selections=basic`);
+      if (data.error) return message.reply(`API Error: ${data.error.error}`);
+      const replyText = `**${data.name} [${data.player_id}]** — Level ${data.level} | Status: ${data.status?.description || "N/A"}`;
+      setCached(cacheKey, replyText);
+      return message.reply(replyText);
+    }
+  });
+
+  return c;
+}
+
+async function applyBotState(targetState) {
+  botState = targetState;
+  lastActivityAt = new Date().toISOString();
+
+  if (targetState === "running") {
+    if (!client) {
+      client = createDiscordClient();
+      await client.login(process.env.DISCORD_TOKEN);
+    }
+    startMonitors();
+    return "Doony LIGADO (running).";
+  }
+
+  if (targetState === "paused") {
+    clearMonitors();
+    return "Doony PAUSADO (comandos e alertas suspensos).";
+  }
+
+  if (targetState === "stopped") {
+    clearMonitors();
+    if (client) {
+      await client.destroy();
+      client = null;
+    }
+    return "Doony DESLIGADO (offline no Discord; painel web ativo).";
+  }
+}
+
+async function sendWebhook(content) {
+  if (!EBAH_GENERAL_WEBHOOK) {
+    throw new Error("EBAH_GENERAL_WEBHOOK não configurado nas variáveis do Koyeb.");
+  }
+  const res = await fetch(EBAH_GENERAL_WEBHOOK, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content }),
+  });
+  if (!res.ok) throw new Error(`Webhook retornou HTTP ${res.status}`);
+}
+
+// ─── PAINEL WEB PARA CELULAR (KOYEB) ────────────────────────────────────────
+const app = express();
+app.use(express.json());
+
+app.get("/health", (req, res) => {
+  res.status(200).json({ ok: true, state: botState });
+});
+
+app.get("/", (req, res) => {
+  res.send(`<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>Doony Mobile Switch</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: #0f1117; color: #f3f4f6; padding: 18px; display: flex; justify-content: center; }
+    .box { width: 100%; max-width: 420px; background: #181b24; border: 1px solid #2a2f3d; border-radius: 16px; padding: 20px; }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    .sub { color: #9ca3af; font-size: 13px; margin-bottom: 16px; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #262b38; margin-bottom: 14px; }
+    label { display: block; font-size: 12px; color: #cbd5e1; margin-top: 10px; margin-bottom: 4px; }
+    input, textarea { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid #30374a; background: #10131a; color: #fff; font-size: 15px; }
+    textarea { min-height: 76px; resize: vertical; }
+    .grid { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 14px; }
+    button { width: 100%; padding: 13px; border: none; border-radius: 11px; font-size: 15px; font-weight: 700; cursor: pointer; }
+    .on { background: #22c55e; color: #052e16; }
+    .pause { background: #eab308; color: #1c1917; }
+    .off { background: #ef4444; color: #fff; }
+    .report { background: #3b82f6; color: #fff; }
+    .help { background: #a855f7; color: #fff; }
+    .log { margin-top: 14px; background: #0d0f14; border: 1px solid #252b3b; border-radius: 10px; padding: 12px; font-size: 13px; color: #d1d5db; white-space: pre-wrap; min-height: 54px; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>🤖 Doony Switch</h1>
+    <div class="sub">Controle mobile • Sem expor código ou tokens</div>
+    <div class="badge" id="statusBadge">Estado: carregando...</div>
+
+    <label for="pin">PIN de manutenção (para On / Pause / Off)</label>
+    <input id="pin" type="password" placeholder="Digite o PIN" autocomplete="current-password" />
+
+    <div class="grid">
+      <button class="on" onclick="setState('running')">Bot on</button>
+      <button class="pause" onclick="setState('paused')">Bot pause</button>
+      <button class="off" onclick="setState('stopped')">Bot off</button>
+    </div>
+
+    <label for="who">Seu nome / nick</label>
+    <input id="who" type="text" placeholder="Ex.: Membro OWWS" />
+
+    <label for="msg">Descrição do bug / dúvida para a Gemmie</label>
+    <textarea id="msg" placeholder="Ex.: Comando !war deu erro ou dúvida de config..."></textarea>
+
+    <div class="grid">
+      <button class="report" onclick="sendReport()">Report issues (chamar Luiz no #general)</button>
+      <button class="help" onclick="sendHelp()">Help (chamar Gemmie no #general)</button>
+    </div>
+
+    <div class="log" id="log">Pronto.</div>
+  </div>
+
+  <script>
+    const logEl = document.getElementById("log");
+    const badgeEl = document.getElementById("statusBadge");
+
+    async function refreshStatus() {
+      try {
+        const r = await fetch("/api/status");
+        const d = await r.json();
+        badgeEl.textContent = "Estado atual: " + d.state.toUpperCase();
+      } catch {
+        badgeEl.textContent = "Estado atual: indisponível";
+      }
+    }
+
+    async function setState(state) {
+      const pin = document.getElementById("pin").value;
+      logEl.textContent = "Atualizando estado...";
+      const r = await fetch("/api/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-pin": pin },
+        body: JSON.stringify({ state })
+      });
+      const d = await r.json();
+      logEl.textContent = d.error ? "❌ " + d.error : "✅ " + d.message;
+      refreshStatus();
+    }
+
+    async function sendReport() {
+      const who = document.getElementById("who").value.trim() || "Membro";
+      const issue = document.getElementById("msg").value.trim();
+      if (!issue) return (logEl.textContent = "⚠️ Escreva o problema antes de enviar.");
+      logEl.textContent = "Enviando report para o #general...";
+      const r = await fetch("/api/report", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ who, issue })
+      });
+      const d = await r.json();
+      logEl.textContent = d.error ? "❌ " + d.error : "✅ " + d.message;
+    }
+
+    async function sendHelp() {
+      const who = document.getElementById("who").value.trim() || "Membro";
+      const question = document.getElementById("msg").value.trim();
+      if (!question) return (logEl.textContent = "⚠️ Escreva a dúvida antes de chamar a Gemmie.");
+      logEl.textContent = "Chamando a Gemmie no #general...";
+      const r = await fetch("/api/help", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ who, question })
+      });
+      const d = await r.json();
+      logEl.textContent = d.error ? "❌ " + d.error : "✅ " + d.message;
+    }
+
+    refreshStatus();
+  </script>
+</body>
+</html>`);
+});
+
+app.get("/api/status", (req, res) => {
+  res.json({ state: botState, lastActivityAt });
+});
+
+app.post("/api/state", async (req, res) => {
+  const pin = req.headers["x-pin"];
+  if (!pin || pin !== CONTROL_PIN) {
+    return res.status(401).json({ error: "PIN inválido." });
+  }
+  const { state } = req.body || {};
+  if (!["running", "paused", "stopped"].includes(state)) {
+    return res.status(400).json({ error: "Estado inválido." });
+  }
+  try {
+    const message = await applyBotState(state);
+    res.json({ ok: true, state: botState, message });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 
-client.login(process.env.DISCORD_TOKEN);
+app.post("/api/report", async (req, res) => {
+  const { who, issue } = req.body || {};
+  if (!issue) return res.status(400).json({ error: "Descrição vazia." });
+  try {
+    await sendWebhook(
+      `🛠️ **[DOONY ISSUE REPORT]** <@${LUIZ_DISCORD_ID}>\n**Por:** ${who || "Membro"}\n**Problema:** ${issue}`
+    );
+    res.json({ ok: true, message: "Report enviado ao #general do E. B. A. H.'s server!" });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/help", async (req, res) => {
+  const { who, question } = req.body || {};
+  if (!question) return res.status(400).json({ error: "Dúvida vazia." });
+  try {
+    await sendWebhook(`!gem [Suporte Doony — ${who || "Membro"}] ${question}`);
+    res.json({ ok: true, message: "Pedido enviado para a Gemmie no #general!" });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.listen(PORT, async () => {
+  console.log(`[Web Switch] Listening on port ${PORT}`);
+  try {
+    await applyBotState("running");
+  } catch (err) {
+    console.error("[Doony] Initial start error:", err.message);
+  }
+});
