@@ -1100,3 +1100,11 @@ app.post("/api/help", async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+app.listen(PORT, async () => {
+  console.log(`[Web Switch] Listening on port ${PORT}`);
+  try {
+    await applyBotState("running");
+  } catch (err) {
+    console.error("[Doony] Initial start error:", err.message);
+  }
+});
