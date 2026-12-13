@@ -34,6 +34,7 @@ const HOSPITAL_ALERT_SECONDS = 300;
 
 // ─── RAFFLE & ITEM MARKET CONFIG ───────────────────────────────────────────
 const RAFFLE_TICKET_COST = 200000; // $200k = 1 raf point
+const ENABLE_CASH_RAFFLE_MONITOR = false; // Paused until vault/donation flow is verified in Torn
 const ITEM_ALERT_COOLDOWN_MS = 6 * 3600 * 1000; // ~6 hours
 const MARKET_PRICE_CACHE_TTL_MS = 15 * 60 * 1000;
 const marketPriceCache = new Map();
@@ -136,172 +137,46 @@ async function translateToEnglish(text) {
   if (!text || !String(text).trim()) return text;
   if (!DOONY_LANGUAGE.toLowerCase().includes("english")) return text;
   try {
-    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=pt|en`;
-    const res = await fetch(url);
-    if (!res.ok) return text;
-    const data = await res.json();
-    const translated = data?.responseData?.translatedText;
-    if (translated && !translated.toUpperCase().includes("MYMEMORY WARNING")) {
-      return translated;
-    }
-    return text;
-  } catch {
-    return text;
-  }
-}
-
-async function loadRoleWeights() {
-  for (const [ocName, roles] of Object.entries(FALLBACK_WEIGHTS)) {
-    roleWeights[normLoose(ocName)] = Object.fromEntries(
-      Object.entries(roles).map(([r, w]) => [normLoose(r), w])
-    );
-  }
-  try {
-    const res = await fetch("https://tornprobability.com:3000/api/GetRoleWeights");
-    if (res.ok) {
-      const live = await res.json();
-      for (const [ocName, roles] of Object.entries(live)) {
-        roleWeights[normLoose(ocName)] = Object.fromEntries(
-          Object.entries(roles || {}).map(([r, w]) => [normLoose(r), w])
-        );
-      }
-      console.log("[OCM] Loaded live role weights (" + Object.keys(live).length + " scenarios).");
-    }
-  } catch {
-    console.log("[OCM] Using built-in fallback role weights.");
-  }
-}
-
-function getWeight(ocName, roleName) {
-  return roleWeights[normLoose(ocName)]?.[normLoose(roleName)] ?? null;
-}
-
-function fmtTime(seconds) {
-  if (seconds <= 0) return "0s";
-  const d = Math.floor(seconds / 86400);
-  const h = Math.floor((seconds % 86400) / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  if (d > 0) return d + "d " + h + "h " + m + "m";
-  if (h > 0) return h + "h " + m + "m";
-  return m + "m";
-}
-
-function parseHospSeconds(desc) {
-  if (!desc) return 0;
-  const minMatch = desc.match(/(\d+)\s*min/i);
-  const secMatch = desc.match(/(\d+)\s*sec/i);
-  const mins = minMatch ? parseInt(minMatch[1], 10) : 0;
-  const secs = secMatch ? parseInt(secMatch[1], 10) : 0;
-  return mins * 60 + secs;
-}
-
-function isBlocked(status) {
-  const s = (status || "").toLowerCase();
-  return ["hospital", "jail", "traveling", "abroad"].includes(s);
-}
-
-function isRecruit(member) {
-  const pos = (member?.faction?.position || member?.position || "").toLowerCase().trim();
-  const rank = (member?.rank || "").toLowerCase().trim();
-  return pos === "recruit" || rank === "recruit";
-}
-
-function loadLinks() {
-  if (!fs.existsSync(LINKS_FILE)) return {};
-  try {
-    const raw = JSON.parse(fs.readFileSync(LINKS_FILE, "utf8"));
-    const normalized = {};
-    for (const [tornId, val] of Object.entries(raw || {})) {
-      if (typeof val === "string") {
-        normalized[String(tornId)] = { discordId: val, role: null, tornName: null };
-      } else if (val && typeof val === "object") {
-        normalized[String(tornId)] = {
-          discordId: val.discordId || null,
-          role: val.role || null,
-          tornName: val.tornName || null,
-        };
-      }
-    }
-    return normalized;
-  } catch {
-    return {};
-  }
-}
-
-function saveLinks(links) {
-  fs.writeFileSync(LINKS_FILE, JSON.stringify(links, null, 2));
-}
-
-function loadRaffle() {
-  if (!fs.existsSync(RAFFLE_FILE)) {
-    return {
-      processedNewsIds: [],
-      players: {},
-      lastScanTimestamp: Math.floor(Date.now() / 1000) - 300,
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=pt\vert{}en`; const res = await fetch(url); if (!res.ok) return text; const data = await res.json(); const translated = data?.responseData?.translatedText; if (translated && !translated.toUpperCase().includes("MYMEMORY WARNING")) { return translated; } return text; } catch { return text; } }  async function loadRoleWeights() { for (const [ocName, roles] of Object.entries(FALLBACK_WEIGHTS)) { roleWeights[normLoose(ocName)] = Object.fromEntries( Object.entries(roles).map(([r, w]) => [normLoose(r), w]) ); } try { const res = await fetch("https://tornprobability.com:3000/api/GetRoleWeights"); if (res.ok) { const live = await res.json(); for (const [ocName, roles] of Object.entries(live)) { roleWeights[normLoose(ocName)] = Object.fromEntries( Object.entries(roles \vert{}\vert{} {}).map(([r, w]) => [normLoose(r), w]) ); } console.log("[OCM] Loaded live role weights (" + Object.keys(live).length + " scenarios)."); } } catch { console.log("[OCM] Using built-in fallback role weights."); } }  function getWeight(ocName, roleName) { return roleWeights[normLoose(ocName)]?.[normLoose(roleName)] ?? null; }  function fmtTime(seconds) { if (seconds <= 0) return "0s"; const d = Math.floor(seconds / 86400); const h = Math.floor((seconds \% 86400) / 3600); const m = Math.floor((seconds \% 3600) / 60); if (d > 0) return d + "d " + h + "h " + m + "m"; if (h > 0) return h + "h " + m + "m"; return m + "m"; }  function parseHospSeconds(desc) { if (!desc) return 0; const minMatch = desc.match(/(\d+)\s*min/i); const secMatch = desc.match(/(\d+)\s*sec/i); const mins = minMatch ? parseInt(minMatch[1], 10) : 0; const secs = secMatch ? parseInt(secMatch[1], 10) : 0; return mins * 60 + secs; }  function isBlocked(status) { const s = (status \vert{}\vert{} "").toLowerCase(); return ["hospital", "jail", "traveling", "abroad"].includes(s); }  function isRecruit(member) { const pos = (member?.faction?.position \vert{}\vert{} member?.position \vert{}\vert{} "").toLowerCase().trim(); const rank = (member?.rank \vert{}\vert{} "").toLowerCase().trim(); return pos === "recruit" \vert{}\vert{} rank === "recruit"; }  function loadLinks() { if (!fs.existsSync(LINKS_FILE)) return {}; try { const raw = JSON.parse(fs.readFileSync(LINKS_FILE, "utf8")); const normalized = {}; for (const [tornId, val] of Object.entries(raw \vert{}\vert{} {})) { if (typeof val === "string") { normalized[String(tornId)] = { discordId: val, role: null, tornName: null }; } else if (val && typeof val === "object") { normalized[String(tornId)] = { discordId: val.discordId \vert{}\vert{} null, role: val.role \vert{}\vert{} null, tornName: val.tornName \vert{}\vert{} null, }; } } return normalized; } catch { return {}; } }  function saveLinks(links) { fs.writeFileSync(LINKS_FILE, JSON.stringify(links, null, 2)); }  function loadRaffle() { if (!fs.existsSync(RAFFLE_FILE)) { return { processedNewsIds: [], players: {}, lastScanTimestamp: Math.floor(Date.now() / 1000) - 300, }; } try { const parsed = JSON.parse(fs.readFileSync(RAFFLE_FILE, "utf8")); return { processedNewsIds: Array.isArray(parsed.processedNewsIds) ? parsed.processedNewsIds : [], players: parsed.players && typeof parsed.players === "object" ? parsed.players : {}, lastScanTimestamp: Number(parsed.lastScanTimestamp \vert{}\vert{} Math.floor(Date.now() / 1000) - 300), }; } catch { return { processedNewsIds: [], players: {}, lastScanTimestamp: Math.floor(Date.now() / 1000) - 300, }; } }  function saveRaffle(data) { if (data.processedNewsIds.length > 800) { data.processedNewsIds = data.processedNewsIds.slice(-800); } fs.writeFileSync(RAFFLE_FILE, JSON.stringify(data, null, 2)); }  // Rank conversion: // 1-9 raf points -> Bronze // 10 raf points -> Silver (and every 10 Silver = 1 Gold, 10 Gold = 1 Platinum) function convertRafRank(points) { const pts = Math.max(0, Math.floor(Number(points) \vert{}\vert{} 0)); if (pts <= 0) { return { tier: "Unranked", badge: "⚪ Unranked", platinum: 0, gold: 0, silver: 0, bronze: 0, summary: "Unranked", }; } if (pts < 10) { return { tier: "Bronze", badge: "🥉 Bronze", platinum: 0, gold: 0, silver: 0, bronze: pts, summary: `🥉 Bronze (${pts} pts)`,
     };
   }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(RAFFLE_FILE, "utf8"));
-    return {
-      processedNewsIds: Array.isArray(parsed.processedNewsIds) ? parsed.processedNewsIds : [],
-      players: parsed.players && typeof parsed.players === "object" ? parsed.players : {},
-      lastScanTimestamp: Number(parsed.lastScanTimestamp || Math.floor(Date.now() / 1000) - 300),
-    };
-  } catch {
-    return {
-      processedNewsIds: [],
-      players: {},
-      lastScanTimestamp: Math.floor(Date.now() / 1000) - 300,
-    };
-  }
-}
 
-function saveRaffle(data) {
-  if (data.processedNewsIds.length > 800) {
-    data.processedNewsIds = data.processedNewsIds.slice(-800);
+  const silverTotal = Math.floor(pts / 10);
+  const bronzeRem = pts % 10;
+  const platinum = Math.floor(silverTotal / 100);
+  const gold = Math.floor((silverTotal % 100) / 10);
+  const silverRem = silverTotal % 10;
+
+  let tier = "Silver";
+  let badge = "🥈 Silver";
+  if (platinum > 0) {
+    tier = "Platinum";
+    badge = "💎 Platinum";
+  } else if (gold > 0) {
+    tier = "Gold";
+    badge = "🥇 Gold";
   }
-  fs.writeFileSync(RAFFLE_FILE, JSON.stringify(data, null, 2));
+
+  const parts = [];
+  if (platinum > 0) parts.push(`${platinum} Platinum`); if (gold > 0) parts.push(`${gold} Gold`);
+  if (silverRem > 0) parts.push(`${silverRem} Silver`); if (bronzeRem > 0) parts.push(`${bronzeRem} Bronze`);
+
+  return {
+    tier,
+    badge,
+    platinum,
+    gold,
+    silver: silverTotal,
+    bronze: bronzeRem,
+    summary: `${badge} (${parts.join(" · ")})`,
+  };
 }
 
 function creditRaffleValue(raffle, playerId, playerName, dollarValue) {
   const pid = String(playerId);
   if (!raffle.players[pid]) {
     raffle.players[pid] = {
-      name: playerName || `ID ${pid}`,
-      points: 0,
-      pendingCash: 0,
-      totalDonatedValue: 0,
-    };
-  }
-  const p = raffle.players[pid];
-  if (playerName) p.name = playerName;
-
-  const cleanAmount = Math.max(0, Math.floor(Number(dollarValue) || 0));
-  p.totalDonatedValue += cleanAmount;
-  p.pendingCash += cleanAmount;
-
-  const earnedPoints = Math.floor(p.pendingCash / RAFFLE_TICKET_COST);
-  if (earnedPoints > 0) {
-    p.points += earnedPoints;
-    p.pendingCash = p.pendingCash % RAFFLE_TICKET_COST;
-  }
-
-  return { player: p, earnedPoints };
-}
-
-function stripHtml(html) {
-  return (html || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-}
-
-function parseNewsActor(newsHtml) {
-  const match = (newsHtml || "").match(/XID=(\d+)["'][^>]*>([^<]+)<\/a>/i);
-  if (match) return { id: match[1], name: match[2].trim() };
-  return null;
-}
-
-async function fetchV1(endpoint) {
-  const sep = endpoint.includes("?") ? "&" : "?";
-  const res = await fetch(`https://api.torn.com/${endpoint}${sep}key=${TORN_KEY}&comment=DoonyBot`);
+      name: playerName || `ID ${pid}`, points: 0, pendingCash: 0, totalDonatedValue: 0, }; } const p = raffle.players[pid]; if (playerName) p.name = playerName;  const cleanAmount = Math.max(0, Math.floor(Number(dollarValue) \vert{}\vert{} 0)); p.totalDonatedValue += cleanAmount; p.pendingCash += cleanAmount;  const earnedPoints = Math.floor(p.pendingCash / RAFFLE_TICKET_COST); if (earnedPoints > 0) { p.points += earnedPoints; p.pendingCash = p.pendingCash \% RAFFLE_TICKET_COST; }  return { player: p, earnedPoints }; }  function stripHtml(html) { return (html \vert{}\vert{} "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(); }  function parseNewsActor(newsHtml) { const match = (newsHtml \vert{}\vert{} "").match(/XID=(\d+)["'][^>]*>([^<]+)<\/a>/i); if (match) return { id: match[1], name: match[2].trim() }; return null; }  async function fetchV1(endpoint) { const sep = endpoint.includes("?") ? "&" : "?"; const res = await fetch(`https://api.torn.com/${endpoint}${sep}key=${TORN_KEY}&comment=DoonyBot`);
   return res.json();
 }
 
@@ -331,6 +206,9 @@ async function getMarketLowestPrice(itemId, itemName = "") {
   let resolvedId = itemId ? String(itemId) : null;
   if (!resolvedId && itemName) {
     resolvedId = await resolveItemIdByName(itemName);
+    if (!resolvedId && /s$/i.test(itemName)) {
+      resolvedId = await resolveItemIdByName(itemName.replace(/s$/i, ""));
+    }
   }
   if (!resolvedId) return 0;
 
@@ -340,112 +218,7 @@ async function getMarketLowestPrice(itemId, itemName = "") {
   }
 
   try {
-    const data = await fetchV2(`/market?selections=itemmarket&id=${resolvedId}&offset=0`);
-    const price = data?.itemmarket?.listings?.[0]?.price;
-    if (typeof price === "number" && price >= 1) {
-      marketPriceCache.set(resolvedId, { price, timestamp: Date.now() });
-      return price;
-    }
-  } catch {}
-
-  if (tornItemsCatalog?.[resolvedId]?.market_value) {
-    const fallbackPrice = Number(tornItemsCatalog[resolvedId].market_value) || 0;
-    marketPriceCache.set(resolvedId, { price: fallbackPrice, timestamp: Date.now() });
-    return fallbackPrice;
-  }
-
-  return 0;
-}
-
-async function analyzeFactionOCs() {
-  const [crimesRes, membersRes, armoryRes] = await Promise.all([
-    fetchV2("/faction?selections=crimes,basic"),
-    fetchV2("/faction?selections=members"),
-    fetchV2("/faction?selections=armory").catch(() => ({})),
-  ]);
-
-  if (crimesRes.error) throw new Error(crimesRes.error.error);
-  if (membersRes.error) throw new Error(membersRes.error.error);
-
-  const now = Math.floor(Date.now() / 1000);
-  const crimes = Object.values(crimesRes.crimes || {});
-  const memberList = Object.values(membersRes.members || {});
-
-  const armory = {};
-  for (const item of Object.values(armoryRes.armory || {})) {
-    const id = String(item.id || item.ID || "");
-    if (id) armory[id] = (armory[id] || 0) + (item.quantity || item.qty || 1);
-  }
-
-  const mInfo = {};
-  for (const m of memberList) {
-    mInfo[String(m.id)] = {
-      id: String(m.id),
-      name: m.name,
-      status: m.status?.state || "Unknown",
-      description: m.status?.description || "",
-      recruit: isRecruit(m),
-      lastAction: m.last_action?.timestamp || 0,
-      lastStatus: m.last_action?.status || "Offline",
-    };
-  }
-
-  const ACTIVE = new Set(["recruiting", "planning", "ready", "blocked", "awaiting"]);
-  const assignedIds = new Set();
-  const activeOCs = [];
-  const stuckOCs = [];
-  const readyOCs = [];
-  const recruitingByDiff = {};
-  const lastOcMap = {};
-
-  for (const oc of crimes) {
-    if (!oc || typeof oc !== "object") continue;
-    const phase = (oc.status || "").toLowerCase();
-    const slots = Array.isArray(oc.slots) ? oc.slots : Object.values(oc.slots || {});
-
-    if (oc.executed_at) {
-      for (const sl of slots) {
-        const uid = sl.user?.id ? String(sl.user.id) : null;
-        if (uid && (!lastOcMap[uid] || oc.executed_at > lastOcMap[uid].executed_at)) {
-          lastOcMap[uid] = { name: oc.name, executed_at: oc.executed_at };
-        }
-      }
-    }
-
-    if (!ACTIVE.has(phase)) continue;
-
-    if (phase === "recruiting") {
-      const diff = String(oc.difficulty ?? "?");
-      recruitingByDiff[diff] = (recruitingByDiff[diff] || 0) + 1;
-    }
-
-    const slotDetails = [];
-    const blockers = [];
-
-    for (const sl of slots) {
-      const uid = sl.user?.id ? String(sl.user.id) : null;
-      const role = sl.position_info?.label || sl.position || "Unknown";
-      const cpr = sl.checkpoint_pass_rate ?? null;
-      const weight = getWeight(oc.name || "", role);
-      const member = uid ? mInfo[uid] : null;
-      const progress = sl.user?.progress ?? 100;
-
-      if (uid) assignedIds.add(uid);
-
-      if (uid && member && isBlocked(member.status)) {
-        blockers.push({ name: member.name, status: member.status, desc: member.description });
-      }
-
-      const req = sl.item_requirement;
-      let itemStatus = null;
-      if (req) {
-        if (!uid) itemStatus = "needed";
-        else if (req.is_available) itemStatus = "ok";
-        else if (armory[String(req.id)]) itemStatus = "armory";
-        else itemStatus = "missing";
-      }
-
-      slotDetails.push({ uid, name: member?.name || (uid ? `#${uid}` : "Open"), role, cpr, weight, progress, itemStatus });
+    const data = await fetchV2(`/market?selections=itemmarket&id=${resolvedId}&offset=0`); const price = data?.itemmarket?.listings?.[0]?.price; if (typeof price === "number" && price >= 1) { marketPriceCache.set(resolvedId, { price, timestamp: Date.now() }); return price; } } catch {}  if (tornItemsCatalog?.[resolvedId]?.market_value) { const fallbackPrice = Number(tornItemsCatalog[resolvedId].market_value) \vert{}\vert{} 0; marketPriceCache.set(resolvedId, { price: fallbackPrice, timestamp: Date.now() }); return fallbackPrice; }  return 0; }  async function analyzeFactionOCs() { const [crimesRes, membersRes, armoryRes] = await Promise.all([ fetchV2("/faction?selections=crimes,basic"), fetchV2("/faction?selections=members"), fetchV2("/faction?selections=armory").catch(() => ({})), ]);  if (crimesRes.error) throw new Error(crimesRes.error.error); if (membersRes.error) throw new Error(membersRes.error.error);  const now = Math.floor(Date.now() / 1000); const crimes = Object.values(crimesRes.crimes \vert{}\vert{} {}); const memberList = Object.values(membersRes.members \vert{}\vert{} {});  const armory = {}; for (const item of Object.values(armoryRes.armory \vert{}\vert{} {})) { const id = String(item.id \vert{}\vert{} item.ID \vert{}\vert{} ""); if (id) armory[id] = (armory[id] \vert{}\vert{} 0) + (item.quantity \vert{}\vert{} item.qty \vert{}\vert{} 1); }  const mInfo = {}; for (const m of memberList) { mInfo[String(m.id)] = { id: String(m.id), name: m.name, status: m.status?.state \vert{}\vert{} "Unknown", description: m.status?.description \vert{}\vert{} "", recruit: isRecruit(m), lastAction: m.last_action?.timestamp \vert{}\vert{} 0, lastStatus: m.last_action?.status \vert{}\vert{} "Offline", }; }  const ACTIVE = new Set(["recruiting", "planning", "ready", "blocked", "awaiting"]); const assignedIds = new Set(); const activeOCs = []; const stuckOCs = []; const readyOCs = []; const recruitingByDiff = {}; const lastOcMap = {};  for (const oc of crimes) { if (!oc \vert{}\vert{} typeof oc !== "object") continue; const phase = (oc.status \vert{}\vert{} "").toLowerCase(); const slots = Array.isArray(oc.slots) ? oc.slots : Object.values(oc.slots \vert{}\vert{} {});  if (oc.executed_at) { for (const sl of slots) { const uid = sl.user?.id ? String(sl.user.id) : null; if (uid && (!lastOcMap[uid] \vert{}\vert{} oc.executed_at > lastOcMap[uid].executed_at)) { lastOcMap[uid] = { name: oc.name, executed_at: oc.executed_at }; } } }  if (!ACTIVE.has(phase)) continue;  if (phase === "recruiting") { const diff = String(oc.difficulty ?? "?"); recruitingByDiff[diff] = (recruitingByDiff[diff] \vert{}\vert{} 0) + 1; }  const slotDetails = []; const blockers = [];  for (const sl of slots) { const uid = sl.user?.id ? String(sl.user.id) : null; const role = sl.position_info?.label \vert{}\vert{} sl.position \vert{}\vert{} "Unknown"; const cpr = sl.checkpoint_pass_rate ?? null; const weight = getWeight(oc.name \vert{}\vert{} "", role); const member = uid ? mInfo[uid] : null; const progress = sl.user?.progress ?? 100;  if (uid) assignedIds.add(uid);  if (uid && member && isBlocked(member.status)) { blockers.push({ name: member.name, status: member.status, desc: member.description }); }  const req = sl.item_requirement; let itemStatus = null; if (req) { if (!uid) itemStatus = "needed"; else if (req.is_available) itemStatus = "ok"; else if (armory[String(req.id)]) itemStatus = "armory"; else itemStatus = "missing"; }  slotDetails.push({ uid, name: member?.name \vert{}\vert{} (uid ? `#${uid}` : "Open"), role, cpr, weight, progress, itemStatus });
     }
 
     const allFilled = slots.every((s) => s.user?.id);
@@ -456,91 +229,7 @@ async function analyzeFactionOCs() {
 
     const parsedOc = {
       id: String(oc.id),
-      name: oc.name || `OC #${oc.id}`,
-      difficulty: oc.difficulty ?? "?",
-      phase,
-      executesAt,
-      timeLeft: oc.time_left ?? null,
-      slots: slotDetails,
-      blockers,
-      allFilled,
-      allPlanned,
-    };
-
-    activeOCs.push(parsedOc);
-
-    if (["planning", "ready", "blocked", "awaiting"].includes(phase) && allFilled && allPlanned && blockers.length > 0) {
-      stuckOCs.push(parsedOc);
-    } else if (phase === "ready" || (allFilled && allPlanned && blockers.length === 0)) {
-      readyOCs.push(parsedOc);
-    }
-  }
-
-  const freeMembers = [];
-  const freeRecruits = [];
-  for (const m of memberList) {
-    const mid = String(m.id);
-    if (m.is_in_oc || assignedIds.has(mid)) continue;
-    const entry = {
-      id: mid,
-      name: m.name,
-      status: m.status?.state || "Unknown",
-      lastOc: lastOcMap[mid] || null,
-    };
-    if (isRecruit(m)) freeRecruits.push(entry);
-    else freeMembers.push(entry);
-  }
-
-  freeMembers.sort((a, b) => (a.lastOc?.executed_at || 0) - (b.lastOc?.executed_at || 0));
-
-  return { crimes, activeOCs, stuckOCs, readyOCs, freeMembers, freeRecruits, recruitingByDiff, now };
-}
-
-async function fetchFFStats(targetIds) {
-  const statsMap = {};
-  if (!targetIds || targetIds.length === 0) return statsMap;
-
-  const chunkSize = 100;
-  for (let i = 0; i < targetIds.length; i += chunkSize) {
-    const chunk = targetIds.slice(i, i + chunkSize);
-    const url = `https://ffscouter.com/api/v1/get-stats?key=${TORN_KEY}&targets=${chunk.join(",")}`;
-    try {
-      const res = await fetch(url);
-      if (!res.ok) continue;
-      const data = await res.json();
-      if (Array.isArray(data)) {
-        for (const item of data) {
-          if (item && item.player_id) {
-            statsMap[String(item.player_id)] = {
-              ff: item.fair_fight ?? null,
-              bsHuman: item.bs_estimate_human || "N/A",
-            };
-          }
-        }
-      }
-    } catch (err) {
-      console.error("[FFScouter] Error fetching stats:", err.message);
-    }
-  }
-  return statsMap;
-}
-
-async function analyzeRankedWar() {
-  const myFac = await fetchV1("faction/?selections=basic");
-  if (myFac.error) throw new Error(myFac.error.error);
-
-  const myFacId = String(myFac.ID);
-  const wars = Object.entries(myFac.ranked_wars || {});
-
-  const activeEntry = wars.find(([, w]) => w.war && w.war.end === 0);
-  if (!activeEntry) return { active: false };
-
-  const [warId, warData] = activeEntry;
-  const factionIds = Object.keys(warData.factions || {});
-  const enemyFacId = factionIds.find((id) => id !== myFacId);
-  if (!enemyFacId) return { active: false };
-
-  const enemyFac = await fetchV1(`faction/${enemyFacId}?selections=basic`);
+      name: oc.name || `OC #${oc.id}`, difficulty: oc.difficulty ?? "?", phase, executesAt, timeLeft: oc.time_left ?? null, slots: slotDetails, blockers, allFilled, allPlanned, };  activeOCs.push(parsedOc);  if (["planning", "ready", "blocked", "awaiting"].includes(phase) && allFilled && allPlanned && blockers.length > 0) { stuckOCs.push(parsedOc); } else if (phase === "ready" \vert{}\vert{} (allFilled && allPlanned && blockers.length === 0)) { readyOCs.push(parsedOc); } }  const freeMembers = []; const freeRecruits = []; for (const m of memberList) { const mid = String(m.id); if (m.is_in_oc \vert{}\vert{} assignedIds.has(mid)) continue; const entry = { id: mid, name: m.name, status: m.status?.state \vert{}\vert{} "Unknown", lastOc: lastOcMap[mid] \vert{}\vert{} null, }; if (isRecruit(m)) freeRecruits.push(entry); else freeMembers.push(entry); }  freeMembers.sort((a, b) => (a.lastOc?.executed_at \vert{}\vert{} 0) - (b.lastOc?.executed_at \vert{}\vert{} 0));  return { crimes, activeOCs, stuckOCs, readyOCs, freeMembers, freeRecruits, recruitingByDiff, now }; }  async function fetchFFStats(targetIds) { const statsMap = {}; if (!targetIds \vert{}\vert{} targetIds.length === 0) return statsMap;  const chunkSize = 100; for (let i = 0; i < targetIds.length; i += chunkSize) { const chunk = targetIds.slice(i, i + chunkSize); const url = `https://ffscouter.com/api/v1/get-stats?key=${TORN_KEY}&targets=${chunk.join(",")}`; try { const res = await fetch(url); if (!res.ok) continue; const data = await res.json(); if (Array.isArray(data)) { for (const item of data) { if (item && item.player_id) { statsMap[String(item.player_id)] = { ff: item.fair_fight ?? null, bsHuman: item.bs_estimate_human \vert{}\vert{} "N/A", }; } } } } catch (err) { console.error("[FFScouter] Error fetching stats:", err.message); } } return statsMap; }  async function analyzeRankedWar() { const myFac = await fetchV1("faction/?selections=basic"); if (myFac.error) throw new Error(myFac.error.error);  const myFacId = String(myFac.ID); const wars = Object.entries(myFac.ranked_wars \vert{}\vert{} {});  const activeEntry = wars.find(([, w]) => w.war && w.war.end === 0); if (!activeEntry) return { active: false };  const [warId, warData] = activeEntry; const factionIds = Object.keys(warData.factions \vert{}\vert{} {}); const enemyFacId = factionIds.find((id) => id !== myFacId); if (!enemyFacId) return { active: false };  const enemyFac = await fetchV1(`faction/${enemyFacId}?selections=basic`);
   if (enemyFac.error) throw new Error(enemyFac.error.error);
 
   const enemyMembers = Object.entries(enemyFac.members || {});
@@ -705,19 +394,7 @@ function startMonitors() {
             .slice(0, 10)
             .map(
               (t) =>
-                `• **[${t.name} [${t.id}]](https://www.torn.com/profiles.php?XID=${t.id})** — FF: **${t.ff.toFixed(2)}** | Est: \`${t.bsHuman}\` (${t.state})`
-            )
-            .join("\n");
-
-          await channel.send(
-            `⚔️ **RANKED WAR STARTED vs ${war.enemyName}!**\n` +
-              `🎯 **Easy Targets (FF <= ${MAX_EASY_FF}):**\n` +
-              (topEasy || "*No targets under FF threshold found yet.*")
-          );
-        }
-
-        for (const t of easyTargets) {
-          const profileLink = `[${t.name} [${t.id}]](https://www.torn.com/profiles.php?XID=${t.id})`;
+                `• **[${t.name} [${t.id}]](https://www.torn.com/profiles.php?XID=${t.id})** — FF: **${t.ff.toFixed(2)}** | Est: \`${t.bsHuman}\` (${t.state})` ) .join("\n");  await channel.send( `⚔️ **RANKED WAR STARTED vs ${war.enemyName}!**\n` + `🎯 **Easy Targets (FF <= ${MAX_EASY_FF}):**\n` + (topEasy \vert{}\vert{} "*No targets under FF threshold found yet.*") ); }  for (const t of easyTargets) { const profileLink = `[${t.name} [${t.id}]](https://www.torn.com/profiles.php?XID=${t.id})`;
           const attackLink = `[ATTACK](https://www.torn.com/loader.php?sid=attack&user2ID=${t.id})`;
           const landingKey = `${war.warId}-${t.id}-land`;
           const hospKey = `${war.warId}-${t.id}-hosp`;
@@ -726,86 +403,42 @@ function startMonitors() {
             alertedLanding.add(landingKey);
             alertedDischarge.delete(hospKey);
             await channel.send(
-              `🎯 **EASY TARGET LANDED / READY!** ${profileLink} (Lvl ${t.level}) — FF: **${t.ff.toFixed(2)}** | Est: \`${t.bsHuman}\` — ${attackLink}`
-            );
-          }
+              `🎯 **EASY TARGET LANDED / READY!** ${profileLink} (Lvl ${t.level}) — FF: **${t.ff.toFixed(2)}** | Est: \`${t.bsHuman}\` — ${attackLink}` ); }  if (t.state === "Hospital" && t.desc && !alertedDischarge.has(hospKey)) { const secLeft = parseHospSeconds(t.desc); if (secLeft > 0 && secLeft <= HOSPITAL_ALERT_SECONDS) { alertedDischarge.add(hospKey); alertedLanding.delete(landingKey); await channel.send( `🏥 **TARGET DISCHARGE IN ${fmtTime(secLeft)}!** ${profileLink} (Lvl ${t.level}) — FF: **${t.ff.toFixed(2)}** \vert{} Est: \`${t.bsHuman}\` — *${t.desc}* — ${attackLink}` ); } } } } catch (err) { console.error("War target monitor error:", err.message); } }, 45 * 1000) );  // Raffle monitor (Cash paused pending Torn vault check + ALL ARMORY DEPOSIT active) monitorIntervals.push( setInterval(async () => { if (botState !== "running" \vert{}\vert{} !client?.isReady() \vert{}\vert{} !RAFFLE_CHANNEL_ID) return; try { const raffle = loadRaffle(); const [fundsRes, armoryNewsRes] = await Promise.all([ ENABLE_CASH_RAFFLE_MONITOR ? fetchV1(`faction/?selections=fundsnews&from=${raffle.lastScanTimestamp}`)
+            : Promise.resolve({}),
+          fetchV1(`faction/?selections=armorynews&from=${raffle.lastScanTimestamp}`), ]);  const channel = await client.channels.fetch(RAFFLE_CHANNEL_ID).catch(() => null); let changed = false; let maxTs = raffle.lastScanTimestamp;  // 1. Cash donations (paused while verifying vault/donation option in Torn) if (ENABLE_CASH_RAFFLE_MONITOR) { for (const [newsId, entry] of Object.entries(fundsRes?.fundsnews \vert{}\vert{} {})) { const keyId = `fund_${newsId}`;
+            if (raffle.processedNewsIds.includes(keyId)) continue;
+            const ts = Number(entry.timestamp || 0);
+            if (ts > maxTs) maxTs = ts;
 
-          if (t.state === "Hospital" && t.desc && !alertedDischarge.has(hospKey)) {
-            const secLeft = parseHospSeconds(t.desc);
-            if (secLeft > 0 && secLeft <= HOSPITAL_ALERT_SECONDS) {
-              alertedDischarge.add(hospKey);
-              alertedLanding.delete(landingKey);
-              await channel.send(
-                `🏥 **TARGET DISCHARGE IN ${fmtTime(secLeft)}!** ${profileLink} (Lvl ${t.level}) — FF: **${t.ff.toFixed(2)}** | Est: \`${t.bsHuman}\` — *${t.desc}* — ${attackLink}`
-              );
-            }
-          }
-        }
-      } catch (err) {
-        console.error("War target monitor error:", err.message);
-      }
-    }, 45 * 1000)
-  );
+            const clean = stripHtml(entry.news);
+            const actor = parseNewsActor(entry.news);
+            const moneyMatch = clean.match(/donated\s+\$([\d,]+)\s+to the faction/i);
 
-  // Raffle monitor (Cash + Utility Armory)
-  monitorIntervals.push(
-    setInterval(async () => {
-      if (botState !== "running" || !client?.isReady() || !RAFFLE_CHANNEL_ID) return;
-      try {
-        const raffle = loadRaffle();
-        const [fundsRes, armoryNewsRes] = await Promise.all([
-          fetchV1(`faction/?selections=fundsnews&from=${raffle.lastScanTimestamp}`),
-          fetchV1(`faction/?selections=armorynews&from=${raffle.lastScanTimestamp}`),
-        ]);
+            if (actor && moneyMatch) {
+              const amount = parseInt(moneyMatch[1].replace(/,/g, ""), 10);
+              if (amount > 0) {
+                const { player, earnedPoints } = creditRaffleValue(raffle, actor.id, actor.name, amount);
+                raffle.processedNewsIds.push(keyId);
+                changed = true;
 
-        const channel = await client.channels.fetch(RAFFLE_CHANNEL_ID).catch(() => null);
-        let changed = false;
-        let maxTs = raffle.lastScanTimestamp;
-
-        // 1. Cash donations ($200k = 1 raf point; supports bulk amounts like $2m = 10 pts)
-        for (const [newsId, entry] of Object.entries(fundsRes?.fundsnews || {})) {
-          const keyId = `fund_${newsId}`;
+                if (channel && botState === "running") {
+                  const rankInfo = convertRafRank(player.points);
+                  const statusTxt =
+                    earnedPoints > 0
+                      ? `earned **+${earnedPoints} raf point(s)**! (Total: **${player.points} pts** · ${rankInfo.badge} | Pending: **$${player.pendingCash.toLocaleString()}**)` : `accumulated **$${player.pendingCash.toLocaleString()} / $200,000** toward the next raf point! (Total: **${player.points} pts** · ${rankInfo.badge})`;
+                  await channel.send(
+                    await translateToEnglish(
+                      `🎟️ **Raffle (Cash):** **${player.name} [${actor.id}]** donated **$${amount.toLocaleString()}** and ${statusTxt}` ) ); } } } } }  // 2. ALL ARMORY DEPOSIT (accumulates market value across any armory until reaching $200k = 1 raf point) for (const [newsId, entry] of Object.entries(armoryNewsRes?.armorynews \vert{}\vert{} {})) { const keyId = `armory_${newsId}`;
           if (raffle.processedNewsIds.includes(keyId)) continue;
           const ts = Number(entry.timestamp || 0);
           if (ts > maxTs) maxTs = ts;
 
           const clean = stripHtml(entry.news);
           const actor = parseNewsActor(entry.news);
-          const moneyMatch = clean.match(/donated\s+\$([\d,]+)\s+to the faction/i);
 
-          if (actor && moneyMatch) {
-            const amount = parseInt(moneyMatch[1].replace(/,/g, ""), 10);
-            if (amount > 0) {
-              const { player, earnedPoints } = creditRaffleValue(raffle, actor.id, actor.name, amount);
-              raffle.processedNewsIds.push(keyId);
-              changed = true;
-
-              if (channel && botState === "running") {
-                const statusTxt =
-                  earnedPoints > 0
-                    ? `earned **+${earnedPoints} raf point(s)**! (Total: **${player.points} pts** | Pending: **$${player.pendingCash.toLocaleString()}**)`
-                    : `accumulated **$${player.pendingCash.toLocaleString()} / $200,000** toward the next raf point! (Total: **${player.points} pts**)`;
-                await channel.send(
-                  await translateToEnglish(
-                    `🎟️ **Raffle (Cash):** **${player.name} [${actor.id}]** donated **$${amount.toLocaleString()}** and ${statusTxt}`
-                  )
-                );
-              }
-            }
-          }
-        }
-
-        // 2. Utility Armory item deposits (accumulates market value until reaching $200k = 1 raf point)
-        for (const [newsId, entry] of Object.entries(armoryNewsRes?.armorynews || {})) {
-          const keyId = `armory_${newsId}`;
-          if (raffle.processedNewsIds.includes(keyId)) continue;
-          const ts = Number(entry.timestamp || 0);
-          if (ts > maxTs) maxTs = ts;
-
-          const clean = stripHtml(entry.news);
-          const actor = parseNewsActor(entry.news);
+          // Matches any item deposit across any faction armory (with or without "x", e.g., Pepper Spray)
           const itemMatch = clean.match(
-            /(?:deposited|donated|added)\s+(\d+)\s*x\s+(.+?)\s+(?:into|to)\s+the faction/i
+            /(?:deposited|donated|added|placed|put)\s+(\d+)\s*x?\s+(.+?)\s+(?:into|to)\s+(?:the\s+)?faction(?:'s)?(?:\s+[a-z0-9_-]+)*\s+armory/i
           );
 
           if (actor && itemMatch) {
@@ -825,17 +458,21 @@ function startMonitors() {
                 totalItemValue
               );
               if (channel && botState === "running") {
+                const rankInfo = convertRafRank(player.points);
                 const statusTxt =
                   earnedPoints > 0
-                    ? `earned **+${earnedPoints} raf point(s)**! (Total: **${player.points} pts** | Pending: **$${player.pendingCash.toLocaleString()}**)`
-                    : `accumulated **$${player.pendingCash.toLocaleString()} / $200,000** toward the next raf point! (Total: **${player.points} pts**)`;
+                    ? `earned **+${earnedPoints} raf point(s)**! (Total: **${player.points} pts** · ${rankInfo.badge} | Pending: **$${player.pendingCash.toLocaleString()}**)` : `accumulated **$${player.pendingCash.toLocaleString()} / $200,000** toward the next raf point! (Total: **${player.points} pts** · ${rankInfo.badge})`;
                 await channel.send(
                   await translateToEnglish(
-                    `📦 **Raffle (Armory):** **${player.name} [${actor.id}]** deposited **${qty}x ${itemName}** (~$${totalItemValue.toLocaleString()}) and ${statusTxt}`
+                    `📦 **Raffle (All Armory Deposit):** **${player.name} [${actor.id}]** deposited **${qty}x ${itemName}** (~$${totalItemValue.toLocaleString()}) and${statusTxt}`
                   )
                 );
               }
+            } else {
+              console.log(`[Raffle Armory] Could not price "${itemName}" (qty ${qty}) for ${actor.name} [${actor.id}]`);
             }
+          } else if (actor && /armory/i.test(clean)) {
+            console.log(`[Raffle Armory] Unmatched armory log: "${clean}"`);
           }
         }
 
@@ -874,60 +511,18 @@ function collectHandlers(membersMap, links, posKeywords, roleSet) {
 
 async function handleFactionPetition(message, category, requestType, details) {
   const data = await fetchV1("faction/?selections=basic");
-  if (data.error) return message.reply(`API Error: ${data.error.error}`);
-
-  const links = loadLinks();
-  const membersMap = data.members || {};
-  const isArmory = category === "armory";
-  const handlerIds = isArmory
-    ? collectHandlers(membersMap, links, ARMORY_POSITIONS, ARMORY_ROLES)
-    : collectHandlers(membersMap, links, BANKER_POSITIONS, BANKER_ROLES);
-
-  if (handlerIds.size === 0) {
-    return message.reply(
-      `⚠️ No faction members currently hold a ${category} or Leadership role in Torn or registered via \`!link\`.`
-    );
-  }
-
-  const pings = [];
-  const statusLines = [];
-  for (const tornId of handlerIds) {
-    const m = membersMap[tornId];
-    const linkInfo = links[tornId];
-    const status = m?.last_action?.status || "Offline";
-    const icon = status === "Online" ? "🟢" : status === "Idle" ? "🟡" : "⚫";
-    const name = m?.name || linkInfo?.tornName || `ID ${tornId}`;
+  if (data.error) return message.reply(`API Error: ${data.error.error}`);  const links = loadLinks(); const membersMap = data.members \vert{}\vert{} {}; const isArmory = category === "armory"; const handlerIds = isArmory ? collectHandlers(membersMap, links, ARMORY_POSITIONS, ARMORY_ROLES) : collectHandlers(membersMap, links, BANKER_POSITIONS, BANKER_ROLES);  if (handlerIds.size === 0) { return message.reply( `⚠️ No faction members currently hold a ${category} or Leadership role in Torn or registered via \`!link\`.` ); }  const pings = []; const statusLines = []; for (const tornId of handlerIds) { const m = membersMap[tornId]; const linkInfo = links[tornId]; const status = m?.last_action?.status \vert{}\vert{} "Offline"; const icon = status === "Online" ? "🟢" : status === "Idle" ? "🟡" : "⚫"; const name = m?.name \vert{}\vert{} linkInfo?.tornName \vert{}\vert{} `ID ${tornId}`;
     const roleLabel = linkInfo?.role
       ? `${m?.position || "Member"} • role: \`${formatRoleLabel(linkInfo.role)}\``
       : m?.position || "Member";
-    if (linkInfo?.discordId) pings.push(`<@${linkInfo.discordId}>`);
-    statusLines.push(`${icon} **${name} [${tornId}]** — *${roleLabel}* (${status})`);
+    if (linkInfo?.discordId) pings.push(`<@${linkInfo.discordId}>`); statusLines.push(`${icon} **${name} [${tornId}]** — *${roleLabel}* (${status})`);
   }
 
   const embed = new EmbedBuilder()
     .setTitle(`${isArmory ? "🏛️" : "💸"} Faction ${requestType} Request`)
     .setDescription(
-      `**Requested by:** ${message.author} (in <#${message.channel.id}>)\n` +
-        `**Details:** ${details}\n\n` +
-        `**${isArmory ? "Armory & Leadership" : "Bankers & Leadership"}:**\n${statusLines.join("\n")}`
-    )
-    .setColor(isArmory ? 0xe67e22 : 0x2ecc71);
-
-  const configuredChannelId = isArmory ? ARMORY_CHANNEL_ID || BANKER_CHANNEL_ID : BANKER_CHANNEL_ID;
-  let targetChannel = message.channel;
-  let routedToDedicated = false;
-  if (configuredChannelId) {
-    try {
-      const ch = await client.channels.fetch(configuredChannelId);
-      if (ch) {
-        targetChannel = ch;
-        routedToDedicated = true;
-      }
-    } catch {}
-  }
-
-  await targetChannel.send({
-    content: `🔔 ${pings.length ? pings.join(" ") : ""} — **${requestType}** requested!`,
+      `**Requested by:** ${message.author} (in <#${message.channel.id}>)\n` + `**Details:** ${details}\n\n` +
+        `**${isArmory ? "Armory & Leadership" : "Bankers & Leadership"}:**\n${statusLines.join("\n")}` ) .setColor(isArmory ? 0xe67e22 : 0x2ecc71);  const configuredChannelId = isArmory ? ARMORY_CHANNEL_ID \vert{}\vert{} BANKER_CHANNEL_ID : BANKER_CHANNEL_ID; let targetChannel = message.channel; let routedToDedicated = false; if (configuredChannelId) { try { const ch = await client.channels.fetch(configuredChannelId); if (ch) { targetChannel = ch; routedToDedicated = true; } } catch {} }  await targetChannel.send({ content: `🔔 ${pings.length ? pings.join(" ") : ""} — **${requestType}** requested!`,
     embeds: [embed],
   });
 
@@ -964,7 +559,7 @@ function buildHelpEmbed(sector) {
   }
   return new EmbedBuilder()
     .setTitle("🤖 Doony — Command Sectors")
-    .setDescription("• `!help-bal` • `!help-war` • `!help-oc` • `!raffle` • `!chain` • `!fac` • `!torn <id>`")
+    .setDescription("• `!help-bal` • `!help-war` • `!help-oc` • `!raffle` • `!raftab` • `!myraf` • `!chain` • `!fac` • `!torn <id>`")
     .setColor(0x9b59b6);
 }
 
@@ -974,45 +569,14 @@ function createDiscordClient() {
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMessages,
       GatewayIntentBits.MessageContent,
+      GatewayIntentBits.DirectMessages,
     ],
   });
 
   c.once("clientReady", async () => {
     await loadRoleWeights();
     lastActivityAt = new Date().toISOString();
-    console.log(`[Doony] Logged in as ${c.user.tag}`);
-    if (botState === "running") startMonitors();
-  });
-
-  c.on("messageCreate", async (message) => {
-    if (botState !== "running") return;
-    if (message.author.bot) return;
-    const content = message.content.trim();
-    if (!content.startsWith("!") && !content.startsWith("/")) return;
-
-    lastActivityAt = new Date().toISOString();
-    const args = content.slice(1).split(/\s+/);
-    const rawFirst = args[0].toLowerCase();
-
-    if (rawFirst === "help" || rawFirst.startsWith("help-") || rawFirst.startsWith("help_")) {
-      let sector = "";
-      if (rawFirst.startsWith("help-") || rawFirst.startsWith("help_")) sector = rawFirst.slice(5);
-      else if (args[1]) sector = args[1].replace(/^[-_]+/, "");
-      return message.reply({ embeds: [buildHelpEmbed(sector)] });
-    }
-
-    const cmd = rawFirst;
-
-    if (cmd === "link") {
-      const match = (args[1] || "").match(/^(\d+)(?:_([a-zA-Z0-9_-]+))?$/);
-      if (!match) return message.reply("Usage: `!link <torn_id>` or `!link <torn_id>_<role>`");
-      const tornId = match[1];
-      const role = match[2] ? match[2].toLowerCase() : null;
-      const links = loadLinks();
-      const existing = links[tornId] || { discordId: null, role: null, tornName: null };
-      let resolvedName = existing.tornName || message.member?.displayName || message.author.username;
-      try {
-        const userData = await fetchV1(`user/${tornId}?selections=basic`);
+    console.log(`[Doony] Logged in as ${c.user.tag}`); if (botState === "running") startMonitors(); });  c.on("messageCreate", async (message) => { if (botState !== "running") return; if (message.author.bot) return; const content = message.content.trim(); if (!content.startsWith("!") && !content.startsWith("/")) return;  lastActivityAt = new Date().toISOString(); const args = content.slice(1).split(/\s+/); const rawFirst = args[0].toLowerCase();  if (rawFirst === "help" \vert{}\vert{} rawFirst.startsWith("help-") \vert{}\vert{} rawFirst.startsWith("help_")) { let sector = ""; if (rawFirst.startsWith("help-") \vert{}\vert{} rawFirst.startsWith("help_")) sector = rawFirst.slice(5); else if (args[1]) sector = args[1].replace(/^[-_]+/, ""); return message.reply({ embeds: [buildHelpEmbed(sector)] }); }  const cmd = rawFirst;  if (cmd === "link") { const match = (args[1] \vert{}\vert{} "").match(/^(\d+)(?:_([a-zA-Z0-9_-]+))?$/); if (!match) return message.reply("Usage: `!link <torn_id>` or `!link <torn_id>_<role>`"); const tornId = match[1]; const role = match[2] ? match[2].toLowerCase() : null; const links = loadLinks(); const existing = links[tornId] \vert{}\vert{} { discordId: null, role: null, tornName: null }; let resolvedName = existing.tornName \vert{}\vert{} message.member?.displayName \vert{}\vert{} message.author.username; try { const userData = await fetchV1(`user/${tornId}?selections=basic`);
         if (userData && !userData.error && userData.name) resolvedName = userData.name;
       } catch {}
       const finalRole = role !== null ? role : existing.role;
@@ -1032,6 +596,91 @@ function createDiscordClient() {
       return handleFactionPetition(message, "armory", "Armory", args.slice(1).join(" ") || "Armory item / restock request");
     }
 
+    // Public Raffle Rank Tab (!raftab)
+    if (cmd === "raftab") {
+      const raffle = loadRaffle();
+      const ranked = Object.entries(raffle.players)
+        .map(([id, p]) => ({ id, ...p }))
+        .filter((p) => (p.points || 0) > 0 || (p.pendingCash || 0) > 0)
+        .sort((a, b) => (b.points || 0) - (a.points || 0) || (b.pendingCash || 0) - (a.pendingCash || 0));
+
+      const lines = ranked.length
+        ? ranked.slice(0, 25).map((p, idx) => {
+            const medal = idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `**#${idx + 1}**`;
+            const rankInfo = convertRafRank(p.points || 0);
+            return `${medal} **${p.name} [${p.id}]** — **${p.points || 0} raf pts** · ${rankInfo.badge}`;
+          })
+        : ["*No raffle participants recorded yet.*"];
+
+      const embed = new EmbedBuilder()
+        .setTitle("🏆 Raffle Rank Tab")
+        .setDescription(
+          `**Rank Converter:** \`1–9 pts\` = Bronze · \`10 pts\` = Silver · \`10 Silver\` = 1 Gold · \`10 Gold\` = 1 Platinum\n\n` +
+            lines.join("\n")
+        )
+        .setColor(0xf59e0b);
+      return message.reply({ embeds: [embed] });
+    }
+
+    // Private Raf Points & Rank converter for the command caller (!myraf / !rafpoints)
+    if (cmd === "myraf" || cmd === "rafpoints") {
+      const raffle = loadRaffle();
+      const links = loadLinks();
+
+      let matchedEntry = null;
+      for (const [tornId, info] of Object.entries(links)) {
+        if (info?.discordId === message.author.id) {
+          const p = raffle.players[String(tornId)];
+          matchedEntry = p
+            ? { id: String(tornId), ...p }
+            : {
+                id: String(tornId),
+                name: info.tornName || message.member?.displayName || message.author.username,
+                points: 0,
+                pendingCash: 0,
+                totalDonatedValue: 0,
+              };
+          break;
+        }
+      }
+
+      if (!matchedEntry) {
+        const byNick = Object.entries(raffle.players).find(
+          ([, p]) =>
+            (p.name || "").toLowerCase() ===
+            (message.member?.displayName || message.author.username).toLowerCase()
+        );
+        if (byNick) {
+          matchedEntry = { id: byNick[0], ...byNick[1] };
+        }
+      }
+
+      const pts = matchedEntry?.points || 0;
+      const pending = matchedEntry?.pendingCash || 0;
+      const rankInfo = convertRafRank(pts);
+
+      const privateEmbed = new EmbedBuilder()
+        .setTitle("🔒 Your Private Raffle Points & Rank")
+        .setDescription(
+          `**Player:** ${matchedEntry ? `${matchedEntry.name} [${matchedEntry.id}]` : message.author.username}\n` +
+            `**Raf Points:** **${pts} pt(s)**\n` +
+            `**Current Rank:** ${rankInfo.summary}\n` + `**Pending Toward Next Pt:** $${pending.toLocaleString()} / $200,000\n\n` +
+            `*Scale: 1–9 pts = Bronze | 10 pts = Silver | 10 Silver = 1 Gold | 10 Gold = 1 Platinum*`
+        )
+        .setColor(0x3b82f6);
+
+      try {
+        await message.author.send({ embeds: [privateEmbed] });
+        if (message.guild) {
+          return message.reply("🔒 Sent your **Raf Points & Rank** privately in your DMs!");
+        }
+      } catch {
+        return message.reply(
+          "⚠️ I couldn't send you a DM. Please enable **Direct Messages from server members** and try again."
+        );
+      }
+    }
+
     if (cmd === "raffle") {
       const raffle = loadRaffle();
       const entries = Object.entries(raffle.players)
@@ -1044,10 +693,10 @@ function createDiscordClient() {
 
       const lines = entries.length
         ? entries
-            .map(
-              (p) =>
-                `• **${p.name} [${p.id}]** — **${p.points} raf pt(s)** *(pending: $${(p.pendingCash || 0).toLocaleString()} / $200,000)*`
-            )
+            .map((p) => {
+              const rankInfo = convertRafRank(p.points || 0);
+              return `• **${p.name} [${p.id}]** — **${p.points} raf pt(s)** · ${rankInfo.badge} *(pending:$${(p.pendingCash || 0).toLocaleString()} / $200,000)*`;
+            })
             .join("\n")
         : "*No donations recorded yet.*";
 
@@ -1100,16 +749,11 @@ function createDiscordClient() {
         const statusBanner =
           war.warInfo.start > now
             ? `⏳ Starts in **${fmtTime(war.warInfo.start - now)}**`
-            : `⚔️ Score: **${war.myScore.toLocaleString()}** vs **${war.enemyScore.toLocaleString()}** (Target: ${war.warInfo.target.toLocaleString()})`;
+            : `⚔️ Score: **${war.myScore.toLocaleString()}** vs **${war.enemyScore.toLocaleString()}** (Target:${war.warInfo.target.toLocaleString()})`;
 
         let list = onlyOkay ? war.targets.filter((t) => t.state === "Okay") : war.targets;
-        if (list.length === 0) return message.reply(`No enemy members currently **Okay** in **${war.enemyName}**.`);
-
-        const lines = list.slice(0, 30).map((t) => {
-          const icon = t.state === "Okay" ? "🟢" : t.state === "Hospital" ? "🏥" : t.state === "Traveling" || t.state === "Abroad" ? "✈️" : "🔴";
-          const ffStr = t.ff !== null ? `**${t.ff.toFixed(2)}**` : "`?`";
-          const hospTimer = t.state === "Hospital" && t.desc ? ` *(${t.desc.replace("In hospital for ", "")})*` : "";
-          return `${icon} **[${t.name} [${t.id}]](https://www.torn.com/profiles.php?XID=${t.id})** (Lvl ${t.level}) — FF: ${ffStr} | Est: \`${t.bsHuman}\`${hospTimer}`;
+        if (list.length === 0) return message.reply(`No enemy members currently **Okay** in **${war.enemyName}**.`);  const lines = list.slice(0, 30).map((t) => { const icon = t.state === "Okay" ? "🟢" : t.state === "Hospital" ? "🏥" : t.state === "Traveling" \vert{}\vert{} t.state === "Abroad" ? "✈️" : "🔴"; const ffStr = t.ff !== null ? `**${t.ff.toFixed(2)}**` : "`?`";
+          const hospTimer = t.state === "Hospital" && t.desc ? ` *(${t.desc.replace("In hospital for ", "")})*` : ""; return `${icon} **[${t.name} [${t.id}]](https://www.torn.com/profiles.php?XID=${t.id})** (Lvl ${t.level}) — FF: ${ffStr} \vert{} Est: \`${t.bsHuman}\`${hospTimer}`;
         });
 
         const embed = new EmbedBuilder()
@@ -1128,15 +772,14 @@ function createDiscordClient() {
         const { activeOCs, stuckOCs, freeMembers, freeRecruits, recruitingByDiff, now } = await analyzeFactionOCs();
         if (!activeOCs.length) return message.reply("No active Organised Crimes 2.0 found.");
         const openSlotsCount = activeOCs.reduce((acc, oc) => acc + oc.slots.filter((s) => !s.uid).length, 0);
-        const diffText = Object.keys(recruitingByDiff).sort((a, b) => Number(a) - Number(b)).map((d) => `D${d}: ${recruitingByDiff[d]}`).join(" · ") || "None";
+        const diffText = Object.keys(recruitingByDiff).sort((a, b) => Number(a) - Number(b)).map((d) => `D${d}:${recruitingByDiff[d]}`).join(" · ") || "None";
 
         const ocBlocks = activeOCs.slice(0, 8).map((oc) => {
           const badge = stuckOCs.some((s) => s.id === oc.id) ? "🚨 STUCK" : oc.phase === "ready" ? "✅ READY" : oc.phase === "planning" ? "⏳ PLANNING" : "🔍 RECRUITING";
           const timer = oc.executesAt ? `Executes in **${fmtTime(oc.executesAt - now)}**` : oc.timeLeft > 0 ? `~${fmtTime(oc.timeLeft)} left` : `${oc.slots.filter((s) => !s.uid).length} open slot(s)`;
 
           const slotLines = oc.slots.map((s) => {
-            const cprStr = s.cpr !== null ? `${s.cpr}%` : "?%";
-            const wStr = s.weight !== null ? `${Math.round(s.weight)}%` : "?%";
+            const cprStr = s.cpr !== null ? `${s.cpr}\%` : "?\%"; const wStr = s.weight !== null ? `${Math.round(s.weight)}%` : "?%";
             const isRisky = s.uid && s.cpr !== null && s.cpr < CPR_WARN && (s.weight ?? 0) >= WEIGHT_HIGH;
             const itemFlag =
               s.itemStatus === "armory"
@@ -1144,7 +787,7 @@ function createDiscordClient() {
                 : s.itemStatus === "missing"
                 ? " ❌ *(No item)*"
                 : "";
-            return `• \`${s.role}\`: **${s.name}** — CPR: **${cprStr}** | W: **${wStr}**${isRisky ? " ⚠️" : ""}${itemFlag}`;
+            return `• \`${s.role}\`: **${s.name}** — CPR: **${cprStr}** \vert{} W: **${wStr}**${isRisky ? " ⚠️" : ""}${itemFlag}`;
           }).join("\n");
 
           return `**${oc.name}** (D${oc.difficulty}) [${badge}] — ${timer}\n${slotLines}`;
@@ -1152,26 +795,17 @@ function createDiscordClient() {
 
         const embed = new EmbedBuilder()
           .setTitle("⚔ Faction OC 2.0 Dashboard")
-          .setDescription(`**Active:** ${activeOCs.length} | **Open Slots:** ${openSlotsCount} | **Stuck:** ${stuckOCs.length} | **Free:** ${freeMembers.length} (+${freeRecruits.length} recruits)\n**Recruiting:** ${diffText}\n\n${ocBlocks.join("\n\n")}`)
-          .setColor(stuckOCs.length > 0 ? 0xe74c3c : 0xe8973f);
-        return message.reply({ embeds: [embed] });
-      } catch (err) {
-        return message.reply(`OC 2.0 Error: ${err.message}`);
+          .setDescription(`**Active:** ${activeOCs.length} \vert{} **Open Slots:**${openSlotsCount} | **Stuck:** ${stuckOCs.length} \vert{} **Free:**${freeMembers.length} (+${freeRecruits.length} recruits)\n**Recruiting:** ${diffText}\n\n${ocBlocks.join("\n\n")}`) .setColor(stuckOCs.length > 0 ? 0xe74c3c : 0xe8973f); return message.reply({ embeds: [embed] }); } catch (err) { return message.reply(`OC 2.0 Error: ${err.message}`);
       }
     }
 
     if (cmd === "ocfree") {
       try {
         const { freeMembers, freeRecruits, now } = await analyzeFactionOCs();
-        const memberLines = freeMembers.map((m) => `• **${m.name}** (${m.status}) — ${m.lastOc ? `Last OC: *${m.lastOc.name}* (${fmtTime(now - m.lastOc.executed_at)} ago)` : "*No OC record*"}`);
-        const recruitLines = freeRecruits.map((r) => `• ${r.name} *(Recruit — ineligible)*`);
+        const memberLines = freeMembers.map((m) => `• **${m.name}** (${m.status}) — ${m.lastOc ? `Last OC: *${m.lastOc.name}* (${fmtTime(now - m.lastOc.executed_at)} ago)` : "*No OC record*"}`); const recruitLines = freeRecruits.map((r) => `• ${r.name} *(Recruit — ineligible)*`);
         const embed = new EmbedBuilder()
           .setTitle(`👥 Available Members for OC (${freeMembers.length})`)
-          .setDescription((memberLines.length ? memberLines.join("\n") : "All eligible members are in an OC!") + (recruitLines.length ? `\n\n**🚧 Recruits (${recruitLines.length}):**\n${recruitLines.join("\n")}` : ""))
-          .setColor(0x5cbf7f);
-        return message.reply({ embeds: [embed] });
-      } catch (err) {
-        return message.reply(`OC 2.0 Error: ${err.message}`);
+          .setDescription((memberLines.length ? memberLines.join("\n") : "All eligible members are in an OC!") + (recruitLines.length ? `\n\n**🚧 Recruits (${recruitLines.length}):**\n${recruitLines.join("\n")}` : "")) .setColor(0x5cbf7f); return message.reply({ embeds: [embed] }); } catch (err) { return message.reply(`OC 2.0 Error: ${err.message}`);
       }
     }
 
@@ -1188,7 +822,7 @@ function createDiscordClient() {
           else exp++;
         }
         const rate = succ + fail > 0 ? Math.round((succ / (succ + fail)) * 100) : 0;
-        return message.reply(`📊 **OC Stats (${completed.length}):** Win rate **${rate}%** (${succ}W / ${fail}L / ${exp}E) | Respect: ⭐ **${totalRespect.toLocaleString()}**`);
+        return message.reply(`📊 **OC Stats (${completed.length}):** Win rate **${rate}\%** (${succ}W / ${fail}L / ${exp}E) | Respect: ⭐ **${totalRespect.toLocaleString()}**`);
       } catch (err) {
         return message.reply(`OC 2.0 Error: ${err.message}`);
       }
@@ -1199,7 +833,7 @@ function createDiscordClient() {
       if (data.error) return message.reply(`API Error: ${data.error.error}`);
       const c = data.chain;
       if (!c || c.current === 0) return message.reply("No active chain at the moment.");
-      return message.reply(`⛓️ **Chain:** ${c.current}/${c.max} | Multiplier: **${c.modifier}x** | Time left: **${c.timeout}s**`);
+      return message.reply(`⛓️ **Chain:** ${c.current}/${c.max} | Multiplier: **${c.modifier}x** \vert{} Time left: **${c.timeout}s**`);
     }
 
     if (cmd === "fac") {
@@ -1211,19 +845,16 @@ function createDiscordClient() {
       const online = members.filter((m) => m.last_action?.status === "Online").length;
       const hospital = members.filter((m) => m.status?.state === "Hospital").length;
       const traveling = members.filter((m) => m.status?.state === "Traveling").length;
-      const replyText = `🏛️ **${data.name}** | Respect: **${data.respect.toLocaleString()}** | Members: **${members.length}** (🟢 ${online} online | 🏥 ${hospital} hospital | ✈️ ${traveling} traveling)`;
+      const replyText = `🏛️ **${data.name}** | Respect: **${data.respect.toLocaleString()}** \vert{} Members: **${members.length}** (🟢 ${online} online | 🏥 ${hospital} hospital \vert{} ✈️ ${traveling} traveling)`;
       setCached("fac:summary", replyText);
       return message.reply(replyText);
     }
 
     if (cmd === "torn") {
       const userId = args[1] || "";
-      const cacheKey = `torn:${userId}`;
-      const cachedText = getCached(cacheKey);
-      if (cachedText) return message.reply(cachedText);
-      const data = await fetchV1(`user/${userId}?selections=basic`);
+      const cacheKey = `torn:${userId}`; const cachedText = getCached(cacheKey); if (cachedText) return message.reply(cachedText); const data = await fetchV1(`user/${userId}?selections=basic`);
       if (data.error) return message.reply(`API Error: ${data.error.error}`);
-      const replyText = `**${data.name} [${data.player_id}]** — Level ${data.level} | Status: ${data.status?.description || "N/A"}`;
+      const replyText = `**${data.name} [${data.player_id}]** — Level ${data.level} \vert{} Status:${data.status?.description || "N/A"}`;
       setCached(cacheKey, replyText);
       return message.reply(replyText);
     }
@@ -1295,165 +926,4 @@ app.get("/", (req, res) => {
     .sub { color: #9ca3af; font-size: 13px; margin-bottom: 16px; }
     .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #262b38; margin-bottom: 14px; }
     label { display: block; font-size: 12px; color: #cbd5e1; margin-top: 10px; margin-bottom: 4px; }
-    input, textarea { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid #30374a; background: #10131a; color: #fff; font-size: 15px; }
-    textarea { min-height: 76px; resize: vertical; }
-    .grid { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 14px; }
-    button { width: 100%; padding: 13px; border: none; border-radius: 11px; font-size: 15px; font-weight: 700; cursor: pointer; }
-    .on { background: #22c55e; color: #052e16; }
-    .pause { background: #eab308; color: #1c1917; }
-    .off { background: #ef4444; color: #fff; }
-    .report { background: #3b82f6; color: #fff; }
-    .help { background: #a855f7; color: #fff; }
-    .log { margin-top: 14px; background: #0d0f14; border: 1px solid #252b3b; border-radius: 10px; padding: 12px; font-size: 13px; color: #d1d5db; white-space: pre-wrap; min-height: 54px; }
-  </style>
-</head>
-<body>
-  <div class="box">
-    <h1>🤖 Doony Switch</h1>
-    <div class="sub">Mobile control • No code or tokens exposed</div>
-    <div class="badge" id="statusBadge">Status: loading...</div>
-
-    <label for="pin">Maintenance PIN (for On / Pause / Off)</label>
-    <input id="pin" type="password" placeholder="Enter PIN" autocomplete="current-password" />
-
-    <div class="grid">
-      <button class="on" onclick="setState('running')">Bot on</button>
-      <button class="pause" onclick="setState('paused')">Bot pause</button>
-      <button class="off" onclick="setState('stopped')">Bot off</button>
-    </div>
-
-    <label for="who">Your name / nick</label>
-    <input id="who" type="text" placeholder="e.g. OWWS Member" />
-
-    <label for="msg">Bug description / question for Gemmie</label>
-    <textarea id="msg" placeholder="e.g. !war command issue or config question..."></textarea>
-
-    <div class="grid">
-      <button class="report" onclick="sendReport()">Report issues (ping Luiz in #general)</button>
-      <button class="help" onclick="sendHelp()">Help (call Gemmie in OWWS channel)</button>
-    </div>
-
-    <div class="log" id="log">Ready.</div>
-  </div>
-
-  <script>
-    const logEl = document.getElementById("log");
-    const badgeEl = document.getElementById("statusBadge");
-
-    async function refreshStatus() {
-      try {
-        const r = await fetch("/api/status");
-        const d = await r.json();
-        badgeEl.textContent = "Current status: " + d.state.toUpperCase();
-      } catch {
-        badgeEl.textContent = "Current status: unavailable";
-      }
-    }
-
-    async function setState(state) {
-      const pin = document.getElementById("pin").value;
-      logEl.textContent = "Updating state...";
-      const r = await fetch("/api/state", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-pin": pin },
-        body: JSON.stringify({ state })
-      });
-      const d = await r.json();
-      logEl.textContent = d.error ? "❌ " + d.error : "✅ " + d.message;
-      refreshStatus();
-    }
-
-    async function sendReport() {
-      const who = document.getElementById("who").value.trim() || "Member";
-      const issue = document.getElementById("msg").value.trim();
-      if (!issue) return (logEl.textContent = "⚠️ Write the issue before sending.");
-      logEl.textContent = "Sending report to #general...";
-      const r = await fetch("/api/report", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ who, issue })
-      });
-      const d = await r.json();
-      logEl.textContent = d.error ? "❌ " + d.error : "✅ " + d.message;
-    }
-
-    async function sendHelp() {
-      const who = document.getElementById("who").value.trim() || "Member";
-      const question = document.getElementById("msg").value.trim();
-      if (!question) return (logEl.textContent = "⚠️ Write your question before calling Gemmie.");
-      logEl.textContent = "Calling Gemmie in the OWWS channel...";
-      const r = await fetch("/api/help", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ who, question })
-      });
-      const d = await r.json();
-      logEl.textContent = d.error ? "❌ " + d.error : "✅ " + d.message;
-    }
-
-    refreshStatus();
-  </script>
-</body>
-</html>`);
-});
-
-app.get("/api/status", (req, res) => {
-  res.json({ state: botState, lastActivityAt });
-});
-
-app.post("/api/state", async (req, res) => {
-  const pin = req.headers["x-pin"];
-  if (!pin || pin !== CONTROL_PIN) {
-    return res.status(401).json({ error: "Invalid PIN." });
-  }
-  const { state } = req.body || {};
-  if (!["running", "paused", "stopped"].includes(state)) {
-    return res.status(400).json({ error: "Invalid state." });
-  }
-  try {
-    const message = await applyBotState(state);
-    res.json({ ok: true, state: botState, message });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post("/api/report", async (req, res) => {
-  const { who, issue } = req.body || {};
-  if (!issue) return res.status(400).json({ error: "Empty description." });
-  try {
-    await sendWebhook(
-      `🛠️ **[DOONY ISSUE REPORT]** <@${LUIZ_DISCORD_ID}>\n**By:** ${who || "Member"}\n**Issue:** ${issue}`
-    );
-    res.json({ ok: true, message: "Report sent to #general in E. B. A. H.'s server!" });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post("/api/help", async (req, res) => {
-  const { who, question } = req.body || {};
-  if (!question) return res.status(400).json({ error: "Empty question." });
-  try {
-    const targetWebhook = process.env.OWWS_HELP_WEBHOOK || EBAH_GENERAL_WEBHOOK;
-    if (!targetWebhook) throw new Error("No webhook configured in .env");
-
-    await fetch(targetWebhook, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: `[Doony Support — ${who || "Member"}] ${question}` }),
-    });
-    res.json({ ok: true, message: "Request sent to the specialist in the OWWS channel!" });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.listen(PORT, async () => {
-  console.log(`[Web Switch] Listening on port ${PORT}`);
-  try {
-    await applyBotState("running");
-  } catch (err) {
-    console.error("[Doony] Initial start error:", err.message);
-  }
-});
+    input, textarea { width: 100%; padding: 11px 12px; border-radius: 10px;
