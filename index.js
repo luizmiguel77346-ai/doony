@@ -8,6 +8,7 @@ const PORT = process.env.PORT || 8000;
 const CONTROL_PIN = process.env.CONTROL_PIN || "mudar-pin-123";
 const EBAH_GENERAL_WEBHOOK = process.env.EBAH_GENERAL_WEBHOOK || "";
 const LUIZ_DISCORD_ID = process.env.LUIZ_DISCORD_ID || "397453152640696332";
+const DOONY_LANGUAGE = "answer in english";
 
 const TORN_KEY = process.env.TORN_API_KEY;
 const ALERT_CHANNEL_ID = process.env.ALERT_CHANNEL_ID;
@@ -18,7 +19,7 @@ const RAFFLE_CHANNEL_ID = process.env.RAFFLE_CHANNEL_ID || ALERT_CHANNEL_ID;
 const LINKS_FILE = path.join(__dirname, "links.json");
 const RAFFLE_FILE = path.join(__dirname, "raffle.json");
 
-// Estado do bot: "running" | "paused" | "stopped"
+// Bot state: "running" | "paused" | "stopped"
 let botState = "running";
 let client = null;
 let monitorIntervals = [];
@@ -33,7 +34,7 @@ const HOSPITAL_ALERT_SECONDS = 300;
 
 // ─── RAFFLE & ITEM MARKET CONFIG ───────────────────────────────────────────
 const RAFFLE_TICKET_COST = 200000; // $200k = 1 raf point
-const ITEM_ALERT_COOLDOWN_MS = 6 * 3600 * 1000; // ~6 horas
+const ITEM_ALERT_COOLDOWN_MS = 6 * 3600 * 1000; // ~6 hours
 const MARKET_PRICE_CACHE_TTL_MS = 15 * 60 * 1000;
 const marketPriceCache = new Map();
 let tornItemsCatalog = null;
@@ -129,6 +130,24 @@ function formatRoleLabel(role) {
     .split(/\s+/)
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
     .join(" ");
+}
+
+async function translateToEnglish(text) {
+  if (!text || !String(text).trim()) return text;
+  if (!DOONY_LANGUAGE.toLowerCase().includes("english")) return text;
+  try {
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=pt|en`;
+    const res = await fetch(url);
+    if (!res.ok) return text;
+    const data = await res.json();
+    const translated = data?.responseData?.translatedText;
+    if (translated && !translated.toUpperCase().includes("MYMEMORY WARNING")) {
+      return translated;
+    }
+    return text;
+  } catch {
+    return text;
+  }
 }
 
 async function loadRoleWeights() {
@@ -565,7 +584,7 @@ function startMonitors() {
   clearMonitors();
   if (!ALERT_CHANNEL_ID) return;
 
-  // Monitor de Chain
+  // Chain monitor
   monitorIntervals.push(
     setInterval(async () => {
       if (botState !== "running" || !client?.isReady()) return;
@@ -581,7 +600,9 @@ function startMonitors() {
             const channel = await client.channels.fetch(ALERT_CHANNEL_ID);
             if (channel && botState === "running") {
               await channel.send(
-                `🚨 **CHAIN IN DANGER!** Current: **${current}/${max}** — dropping in **${timeout}s**! Someone make a hit now!`
+                await translateToEnglish(
+                  `🚨 **CHAIN IN DANGER!** Current: **${current}/${max}** — dropping in **${timeout}s**! Someone make a hit now!`
+                )
               );
             }
           }
@@ -592,7 +613,7 @@ function startMonitors() {
     }, 30 * 1000)
   );
 
-  // Monitor de OC 2.0 (Stuck, Ready, Spawn & Missing Item a cada ~6h)
+  // OC 2.0 monitor (Stuck, Ready, Spawn & Missing Item every ~6h)
   monitorIntervals.push(
     setInterval(async () => {
       if (botState !== "running" || !client?.isReady()) return;
@@ -606,7 +627,9 @@ function startMonitors() {
             alertedStuck.add(oc.id);
             const blockerList = oc.blockers.map((b) => `**${b.name}** (${b.status})`).join(", ");
             await channel.send(
-              `🚨 **STUCK OC (D${oc.difficulty}):** **${oc.name}** is 100% planned and ready, but blocked by: ${blockerList}!`
+              await translateToEnglish(
+                `🚨 **STUCK OC (D${oc.difficulty}):** **${oc.name}** is 100% planned and ready, but blocked by: ${blockerList}!`
+              )
             );
           }
         }
@@ -615,7 +638,9 @@ function startMonitors() {
           if (!alertedReady.has(oc.id)) {
             alertedReady.add(oc.id);
             await channel.send(
-              `✅ **OC READY (D${oc.difficulty}):** **${oc.name}** has all slots filled and is ready to execute!`
+              await translateToEnglish(
+                `✅ **OC READY (D${oc.difficulty}):** **${oc.name}** has all slots filled and is ready to execute!`
+              )
             );
           }
         }
@@ -625,7 +650,9 @@ function startMonitors() {
           lastSpawnWarn = Date.now();
           const summary = lowDiffs.map(([d, c]) => `D${d} (${c}/${MIN_PER_DIFF})`).join(", ");
           await channel.send(
-            `⚠️ **OC Spawn Reminder:** Recruiting OCs below minimum threshold in: **${summary}**. Leadership should spawn more scenarios!`
+            await translateToEnglish(
+              `⚠️ **OC Spawn Reminder:** Recruiting OCs below minimum threshold in: **${summary}**. Leadership should spawn more scenarios!`
+            )
           );
         }
 
@@ -635,9 +662,9 @@ function startMonitors() {
             if (s.uid && (s.itemStatus === "armory" || s.itemStatus === "missing")) {
               const info =
                 s.itemStatus === "armory"
-                  ? "item disponível no **Armory** (pegar/emprestar)"
-                  : "**sem item no Armory** (precisa providenciar)";
-              missingItemLines.push(`• **${s.name}** em **${oc.name}** (\`${s.role}\`) — ${info}`);
+                  ? "item available in **Armory** (borrow/grab)"
+                  : "**no item in Armory** (needs to be sourced)";
+              missingItemLines.push(`• **${s.name}** in **${oc.name}** (\`${s.role}\`) — ${info}`);
             }
           }
         }
@@ -645,7 +672,9 @@ function startMonitors() {
         if (missingItemLines.length > 0 && Date.now() - lastMissingItemAlert > ITEM_ALERT_COOLDOWN_MS) {
           lastMissingItemAlert = Date.now();
           await channel.send(
-            `🎒 **OC ITEM CHECK (6h):** Membros alocados faltando item obrigatório para o crime:\n${missingItemLines.join("\n")}`
+            await translateToEnglish(
+              `🎒 **OC ITEM CHECK (6h):** Assigned members missing required crime item:\n${missingItemLines.join("\n")}`
+            )
           );
         }
       } catch (err) {
@@ -654,7 +683,7 @@ function startMonitors() {
     }, 2 * 60 * 1000)
   );
 
-  // Monitor de Ranked War & Easy Targets
+  // Ranked War & Easy Targets monitor
   monitorIntervals.push(
     setInterval(async () => {
       if (botState !== "running" || !client?.isReady()) return;
@@ -718,7 +747,7 @@ function startMonitors() {
     }, 45 * 1000)
   );
 
-  // Monitor de Raffle (Dinheiro + Utility Armory)
+  // Raffle monitor (Cash + Utility Armory)
   monitorIntervals.push(
     setInterval(async () => {
       if (botState !== "running" || !client?.isReady() || !RAFFLE_CHANNEL_ID) return;
@@ -733,7 +762,7 @@ function startMonitors() {
         let changed = false;
         let maxTs = raffle.lastScanTimestamp;
 
-        // 1. Doações em dinheiro ($200k = 1 raf point; aceita qualquer valor como $2m = 10 pts)
+        // 1. Cash donations ($200k = 1 raf point; supports bulk amounts like $2m = 10 pts)
         for (const [newsId, entry] of Object.entries(fundsRes?.fundsnews || {})) {
           const keyId = `fund_${newsId}`;
           if (raffle.processedNewsIds.includes(keyId)) continue;
@@ -754,17 +783,19 @@ function startMonitors() {
               if (channel && botState === "running") {
                 const statusTxt =
                   earnedPoints > 0
-                    ? `ganhou **+${earnedPoints} raf point(s)**! (Total: **${player.points} pts** | Acumulado: **$${player.pendingCash.toLocaleString()}**)`
-                    : `acumulou **$${player.pendingCash.toLocaleString()} / $200,000** para o próximo raf point! (Total: **${player.points} pts**)`;
+                    ? `earned **+${earnedPoints} raf point(s)**! (Total: **${player.points} pts** | Pending: **$${player.pendingCash.toLocaleString()}**)`
+                    : `accumulated **$${player.pendingCash.toLocaleString()} / $200,000** toward the next raf point! (Total: **${player.points} pts**)`;
                 await channel.send(
-                  `🎟️ **Raffle (Cash):** **${player.name} [${actor.id}]** doou **$${amount.toLocaleString()}** e ${statusTxt}`
+                  await translateToEnglish(
+                    `🎟️ **Raffle (Cash):** **${player.name} [${actor.id}]** donated **$${amount.toLocaleString()}** and ${statusTxt}`
+                  )
                 );
               }
             }
           }
         }
 
-        // 2. Itens depositados no Utility Armory (soma valor de mercado até completar $200k = 1 raf point)
+        // 2. Utility Armory item deposits (accumulates market value until reaching $200k = 1 raf point)
         for (const [newsId, entry] of Object.entries(armoryNewsRes?.armorynews || {})) {
           const keyId = `armory_${newsId}`;
           if (raffle.processedNewsIds.includes(keyId)) continue;
@@ -796,10 +827,12 @@ function startMonitors() {
               if (channel && botState === "running") {
                 const statusTxt =
                   earnedPoints > 0
-                    ? `ganhou **+${earnedPoints} raf point(s)**! (Total: **${player.points} pts** | Acumulado: **$${player.pendingCash.toLocaleString()}**)`
-                    : `acumulou **$${player.pendingCash.toLocaleString()} / $200,000** para o próximo raf point! (Total: **${player.points} pts**)`;
+                    ? `earned **+${earnedPoints} raf point(s)**! (Total: **${player.points} pts** | Pending: **$${player.pendingCash.toLocaleString()}**)`
+                    : `accumulated **$${player.pendingCash.toLocaleString()} / $200,000** toward the next raf point! (Total: **${player.points} pts**)`;
                 await channel.send(
-                  `📦 **Raffle (Armory):** **${player.name} [${actor.id}]** colocou **${qty}x ${itemName}** (~$${totalItemValue.toLocaleString()}) e ${statusTxt}`
+                  await translateToEnglish(
+                    `📦 **Raffle (Armory):** **${player.name} [${actor.id}]** deposited **${qty}x ${itemName}** (~$${totalItemValue.toLocaleString()}) and ${statusTxt}`
+                  )
                 );
               }
             }
@@ -1013,16 +1046,16 @@ function createDiscordClient() {
         ? entries
             .map(
               (p) =>
-                `• **${p.name} [${p.id}]** — **${p.points} raf pt(s)** *(acumulado: $${(p.pendingCash || 0).toLocaleString()} / $200,000)*`
+                `• **${p.name} [${p.id}]** — **${p.points} raf pt(s)** *(pending: $${(p.pendingCash || 0).toLocaleString()} / $200,000)*`
             )
             .join("\n")
-        : "*Nenhuma doação registrada ainda.*";
+        : "*No donations recorded yet.*";
 
       const embed = new EmbedBuilder()
         .setTitle("🎟️ Faction Xanax Raffle")
         .setDescription(
-          `**Total Raf Points:** ${totalPoints} (mínimo: 5)\n` +
-            `**Pote Atual:** **${xanaxPot} Xanax** *(+1 Xanax a cada 10 pts)*\n\n` +
+          `**Total Raf Points:** ${totalPoints} (minimum: 5)\n` +
+            `**Current Pot:** **${xanaxPot} Xanax** *(+1 Xanax per 10 pts)*\n\n` +
             lines
         )
         .setColor(0xf1c40f);
@@ -1038,12 +1071,12 @@ function createDiscordClient() {
         }
       }
       if (pool.length < 5) {
-        return message.reply(`⚠️ Mínimo de **5 raf points** necessário para sortear (atual: **${pool.length}**).`);
+        return message.reply(`⚠️ Minimum of **5 raf points** required to draw (current: **${pool.length}**).`);
       }
       const winner = pool[Math.floor(Math.random() * pool.length)];
       const xanaxPot = Math.floor(pool.length / 10);
       return message.reply(
-        `🎉 **VENCEDOR DA RAFFLE:** **${winner.name} [${winner.id}]** (${winner.points} de ${pool.length} raf points) — Prêmio: **${xanaxPot} Xanax**!`
+        `🎉 **RAFFLE WINNER:** **${winner.name} [${winner.id}]** (${winner.points} of ${pool.length} raf points) — Prize: **${xanaxPot} Xanax**!`
       );
     }
 
@@ -1051,7 +1084,7 @@ function createDiscordClient() {
       const raffle = loadRaffle();
       raffle.players = {};
       saveRaffle(raffle);
-      return message.reply("🔄 Placar da Raffle resetado!");
+      return message.reply("🔄 Raffle leaderboard has been reset!");
     }
 
     if (cmd === "war" || cmd === "targets") {
@@ -1209,12 +1242,12 @@ async function applyBotState(targetState) {
       await client.login(process.env.DISCORD_TOKEN);
     }
     startMonitors();
-    return "Doony LIGADO (running).";
+    return "Doony ONLINE (running).";
   }
 
   if (targetState === "paused") {
     clearMonitors();
-    return "Doony PAUSADO (comandos e alertas suspensos).";
+    return "Doony PAUSED (commands and alerts suspended).";
   }
 
   if (targetState === "stopped") {
@@ -1223,23 +1256,23 @@ async function applyBotState(targetState) {
       await client.destroy();
       client = null;
     }
-    return "Doony DESLIGADO (offline no Discord; painel web ativo).";
+    return "Doony STOPPED (offline on Discord; web panel active).";
   }
 }
 
 async function sendWebhook(content) {
   if (!EBAH_GENERAL_WEBHOOK) {
-    throw new Error("EBAH_GENERAL_WEBHOOK não configurado nas variáveis do .env.");
+    throw new Error("EBAH_GENERAL_WEBHOOK is not configured in .env.");
   }
   const res = await fetch(EBAH_GENERAL_WEBHOOK, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ content }),
   });
-  if (!res.ok) throw new Error(`Webhook retornou HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`Webhook returned HTTP ${res.status}`);
 }
 
-// ─── PAINEL WEB PARA CELULAR ────────────────────────────────────────────────
+// ─── MOBILE WEB PANEL ──────────────────────────────────────────────────────
 const app = express();
 app.use(express.json());
 
@@ -1249,7 +1282,7 @@ app.get("/health", (req, res) => {
 
 app.get("/", (req, res) => {
   res.send(`<!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
@@ -1277,11 +1310,11 @@ app.get("/", (req, res) => {
 <body>
   <div class="box">
     <h1>🤖 Doony Switch</h1>
-    <div class="sub">Controle mobile • Sem expor código ou tokens</div>
-    <div class="badge" id="statusBadge">Estado: carregando...</div>
+    <div class="sub">Mobile control • No code or tokens exposed</div>
+    <div class="badge" id="statusBadge">Status: loading...</div>
 
-    <label for="pin">PIN de manutenção (para On / Pause / Off)</label>
-    <input id="pin" type="password" placeholder="Digite o PIN" autocomplete="current-password" />
+    <label for="pin">Maintenance PIN (for On / Pause / Off)</label>
+    <input id="pin" type="password" placeholder="Enter PIN" autocomplete="current-password" />
 
     <div class="grid">
       <button class="on" onclick="setState('running')">Bot on</button>
@@ -1289,18 +1322,18 @@ app.get("/", (req, res) => {
       <button class="off" onclick="setState('stopped')">Bot off</button>
     </div>
 
-    <label for="who">Seu nome / nick</label>
-    <input id="who" type="text" placeholder="Ex.: Membro OWWS" />
+    <label for="who">Your name / nick</label>
+    <input id="who" type="text" placeholder="e.g. OWWS Member" />
 
-    <label for="msg">Descrição do bug / dúvida para a Gemmie</label>
-    <textarea id="msg" placeholder="Ex.: Comando !war deu erro ou dúvida de config..."></textarea>
+    <label for="msg">Bug description / question for Gemmie</label>
+    <textarea id="msg" placeholder="e.g. !war command issue or config question..."></textarea>
 
     <div class="grid">
-      <button class="report" onclick="sendReport()">Report issues (chamar Luiz no #general)</button>
-      <button class="help" onclick="sendHelp()">Help (chamar Gemmie no canal OWWS)</button>
+      <button class="report" onclick="sendReport()">Report issues (ping Luiz in #general)</button>
+      <button class="help" onclick="sendHelp()">Help (call Gemmie in OWWS channel)</button>
     </div>
 
-    <div class="log" id="log">Pronto.</div>
+    <div class="log" id="log">Ready.</div>
   </div>
 
   <script>
@@ -1311,15 +1344,15 @@ app.get("/", (req, res) => {
       try {
         const r = await fetch("/api/status");
         const d = await r.json();
-        badgeEl.textContent = "Estado atual: " + d.state.toUpperCase();
+        badgeEl.textContent = "Current status: " + d.state.toUpperCase();
       } catch {
-        badgeEl.textContent = "Estado atual: indisponível";
+        badgeEl.textContent = "Current status: unavailable";
       }
     }
 
     async function setState(state) {
       const pin = document.getElementById("pin").value;
-      logEl.textContent = "Atualizando estado...";
+      logEl.textContent = "Updating state...";
       const r = await fetch("/api/state", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-pin": pin },
@@ -1331,10 +1364,10 @@ app.get("/", (req, res) => {
     }
 
     async function sendReport() {
-      const who = document.getElementById("who").value.trim() || "Membro";
+      const who = document.getElementById("who").value.trim() || "Member";
       const issue = document.getElementById("msg").value.trim();
-      if (!issue) return (logEl.textContent = "⚠️ Escreva o problema antes de enviar.");
-      logEl.textContent = "Enviando report para o #general...";
+      if (!issue) return (logEl.textContent = "⚠️ Write the issue before sending.");
+      logEl.textContent = "Sending report to #general...";
       const r = await fetch("/api/report", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1345,10 +1378,10 @@ app.get("/", (req, res) => {
     }
 
     async function sendHelp() {
-      const who = document.getElementById("who").value.trim() || "Membro";
+      const who = document.getElementById("who").value.trim() || "Member";
       const question = document.getElementById("msg").value.trim();
-      if (!question) return (logEl.textContent = "⚠️ Escreva a dúvida antes de chamar a Gemmie.");
-      logEl.textContent = "Chamando a Gemmie no canal da OWWS...";
+      if (!question) return (logEl.textContent = "⚠️ Write your question before calling Gemmie.");
+      logEl.textContent = "Calling Gemmie in the OWWS channel...";
       const r = await fetch("/api/help", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1371,11 +1404,11 @@ app.get("/api/status", (req, res) => {
 app.post("/api/state", async (req, res) => {
   const pin = req.headers["x-pin"];
   if (!pin || pin !== CONTROL_PIN) {
-    return res.status(401).json({ error: "PIN inválido." });
+    return res.status(401).json({ error: "Invalid PIN." });
   }
   const { state } = req.body || {};
   if (!["running", "paused", "stopped"].includes(state)) {
-    return res.status(400).json({ error: "Estado inválido." });
+    return res.status(400).json({ error: "Invalid state." });
   }
   try {
     const message = await applyBotState(state);
@@ -1387,12 +1420,12 @@ app.post("/api/state", async (req, res) => {
 
 app.post("/api/report", async (req, res) => {
   const { who, issue } = req.body || {};
-  if (!issue) return res.status(400).json({ error: "Descrição vazia." });
+  if (!issue) return res.status(400).json({ error: "Empty description." });
   try {
     await sendWebhook(
-      `🛠️ **[DOONY ISSUE REPORT]** <@${LUIZ_DISCORD_ID}>\n**Por:** ${who || "Membro"}\n**Problema:** ${issue}`
+      `🛠️ **[DOONY ISSUE REPORT]** <@${LUIZ_DISCORD_ID}>\n**By:** ${who || "Member"}\n**Issue:** ${issue}`
     );
-    res.json({ ok: true, message: "Report enviado ao #general do E. B. A. H.'s server!" });
+    res.json({ ok: true, message: "Report sent to #general in E. B. A. H.'s server!" });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1400,17 +1433,17 @@ app.post("/api/report", async (req, res) => {
 
 app.post("/api/help", async (req, res) => {
   const { who, question } = req.body || {};
-  if (!question) return res.status(400).json({ error: "Dúvida vazia." });
+  if (!question) return res.status(400).json({ error: "Empty question." });
   try {
     const targetWebhook = process.env.OWWS_HELP_WEBHOOK || EBAH_GENERAL_WEBHOOK;
-    if (!targetWebhook) throw new Error("Nenhum webhook configurado no .env");
+    if (!targetWebhook) throw new Error("No webhook configured in .env");
 
     await fetch(targetWebhook, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: `[Suporte Doony — ${who || "Membro"}] ${question}` }),
+      body: JSON.stringify({ content: `[Doony Support — ${who || "Member"}] ${question}` }),
     });
-    res.json({ ok: true, message: "Pedido enviado para a especialista no canal da OWWS!" });
+    res.json({ ok: true, message: "Request sent to the specialist in the OWWS channel!" });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
