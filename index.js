@@ -13,7 +13,10 @@ const TORN_KEY = process.env.TORN_API_KEY;
 const ALERT_CHANNEL_ID = process.env.ALERT_CHANNEL_ID;
 const BANKER_CHANNEL_ID = process.env.BANKER_CHANNEL_ID;
 const ARMORY_CHANNEL_ID = process.env.ARMORY_CHANNEL_ID;
+const RAFFLE_CHANNEL_ID = process.env.RAFFLE_CHANNEL_ID || ALERT_CHANNEL_ID;
+
 const LINKS_FILE = path.join(__dirname, "links.json");
+const RAFFLE_FILE = path.join(__dirname, "raffle.json");
 
 // Estado do bot: "running" | "paused" | "stopped"
 let botState = "running";
@@ -27,6 +30,14 @@ const apiCache = new Map();
 
 const MAX_EASY_FF = 2.2;
 const HOSPITAL_ALERT_SECONDS = 300;
+
+// ─── RAFFLE & ITEM MARKET CONFIG ───────────────────────────────────────────
+const RAFFLE_TICKET_COST = 200000; // $200k = 1 raf point
+const ITEM_ALERT_COOLDOWN_MS = 6 * 3600 * 1000; // ~6 horas
+const MARKET_PRICE_CACHE_TTL_MS = 15 * 60 * 1000;
+const marketPriceCache = new Map();
+let tornItemsCatalog = null;
+let lastMissingItemAlert = 0;
 
 // ─── OC MANAGER CONFIG ──────────────────────────────────────────────────────
 const API_V2 = "https://api.torn.com/v2";
@@ -202,6 +213,73 @@ function saveLinks(links) {
   fs.writeFileSync(LINKS_FILE, JSON.stringify(links, null, 2));
 }
 
+function loadRaffle() {
+  if (!fs.existsSync(RAFFLE_FILE)) {
+    return {
+      processedNewsIds: [],
+      players: {},
+      lastScanTimestamp: Math.floor(Date.now() / 1000) - 300,
+    };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(RAFFLE_FILE, "utf8"));
+    return {
+      processedNewsIds: Array.isArray(parsed.processedNewsIds) ? parsed.processedNewsIds : [],
+      players: parsed.players && typeof parsed.players === "object" ? parsed.players : {},
+      lastScanTimestamp: Number(parsed.lastScanTimestamp || Math.floor(Date.now() / 1000) - 300),
+    };
+  } catch {
+    return {
+      processedNewsIds: [],
+      players: {},
+      lastScanTimestamp: Math.floor(Date.now() / 1000) - 300,
+    };
+  }
+}
+
+function saveRaffle(data) {
+  if (data.processedNewsIds.length > 800) {
+    data.processedNewsIds = data.processedNewsIds.slice(-800);
+  }
+  fs.writeFileSync(RAFFLE_FILE, JSON.stringify(data, null, 2));
+}
+
+function creditRaffleValue(raffle, playerId, playerName, dollarValue) {
+  const pid = String(playerId);
+  if (!raffle.players[pid]) {
+    raffle.players[pid] = {
+      name: playerName || `ID ${pid}`,
+      points: 0,
+      pendingCash: 0,
+      totalDonatedValue: 0,
+    };
+  }
+  const p = raffle.players[pid];
+  if (playerName) p.name = playerName;
+
+  const cleanAmount = Math.max(0, Math.floor(Number(dollarValue) || 0));
+  p.totalDonatedValue += cleanAmount;
+  p.pendingCash += cleanAmount;
+
+  const earnedPoints = Math.floor(p.pendingCash / RAFFLE_TICKET_COST);
+  if (earnedPoints > 0) {
+    p.points += earnedPoints;
+    p.pendingCash = p.pendingCash % RAFFLE_TICKET_COST;
+  }
+
+  return { player: p, earnedPoints };
+}
+
+function stripHtml(html) {
+  return (html || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function parseNewsActor(newsHtml) {
+  const match = (newsHtml || "").match(/XID=(\d+)["'][^>]*>([^<]+)<\/a>/i);
+  if (match) return { id: match[1], name: match[2].trim() };
+  return null;
+}
+
 async function fetchV1(endpoint) {
   const sep = endpoint.includes("?") ? "&" : "?";
   const res = await fetch(`https://api.torn.com/${endpoint}${sep}key=${TORN_KEY}&comment=DoonyBot`);
@@ -212,6 +290,52 @@ async function fetchV2(endpoint) {
   const sep = endpoint.includes("?") ? "&" : "?";
   const res = await fetch(`${API_V2}${endpoint}${sep}key=${TORN_KEY}&comment=DoonyBot`);
   return res.json();
+}
+
+async function resolveItemIdByName(itemName) {
+  if (!itemName) return null;
+  if (!tornItemsCatalog) {
+    const res = await fetchV1("torn/?selections=items");
+    if (res && !res.error && res.items) {
+      tornItemsCatalog = res.items;
+    }
+  }
+  if (!tornItemsCatalog) return null;
+  const target = itemName.toLowerCase().trim();
+  for (const [id, info] of Object.entries(tornItemsCatalog)) {
+    if ((info.name || "").toLowerCase().trim() === target) return String(id);
+  }
+  return null;
+}
+
+async function getMarketLowestPrice(itemId, itemName = "") {
+  let resolvedId = itemId ? String(itemId) : null;
+  if (!resolvedId && itemName) {
+    resolvedId = await resolveItemIdByName(itemName);
+  }
+  if (!resolvedId) return 0;
+
+  const cached = marketPriceCache.get(resolvedId);
+  if (cached && Date.now() - cached.timestamp < MARKET_PRICE_CACHE_TTL_MS) {
+    return cached.price;
+  }
+
+  try {
+    const data = await fetchV2(`/market?selections=itemmarket&id=${resolvedId}&offset=0`);
+    const price = data?.itemmarket?.listings?.[0]?.price;
+    if (typeof price === "number" && price >= 1) {
+      marketPriceCache.set(resolvedId, { price, timestamp: Date.now() });
+      return price;
+    }
+  } catch {}
+
+  if (tornItemsCatalog?.[resolvedId]?.market_value) {
+    const fallbackPrice = Number(tornItemsCatalog[resolvedId].market_value) || 0;
+    marketPriceCache.set(resolvedId, { price: fallbackPrice, timestamp: Date.now() });
+    return fallbackPrice;
+  }
+
+  return 0;
 }
 
 async function analyzeFactionOCs() {
@@ -441,6 +565,7 @@ function startMonitors() {
   clearMonitors();
   if (!ALERT_CHANNEL_ID) return;
 
+  // Monitor de Chain
   monitorIntervals.push(
     setInterval(async () => {
       if (botState !== "running" || !client?.isReady()) return;
@@ -467,11 +592,12 @@ function startMonitors() {
     }, 30 * 1000)
   );
 
+  // Monitor de OC 2.0 (Stuck, Ready, Spawn & Missing Item a cada ~6h)
   monitorIntervals.push(
     setInterval(async () => {
       if (botState !== "running" || !client?.isReady()) return;
       try {
-        const { stuckOCs, readyOCs, recruitingByDiff } = await analyzeFactionOCs();
+        const { activeOCs, stuckOCs, readyOCs, recruitingByDiff } = await analyzeFactionOCs();
         const channel = await client.channels.fetch(ALERT_CHANNEL_ID);
         if (!channel || botState !== "running") return;
 
@@ -502,12 +628,33 @@ function startMonitors() {
             `⚠️ **OC Spawn Reminder:** Recruiting OCs below minimum threshold in: **${summary}**. Leadership should spawn more scenarios!`
           );
         }
+
+        const missingItemLines = [];
+        for (const oc of activeOCs) {
+          for (const s of oc.slots) {
+            if (s.uid && (s.itemStatus === "armory" || s.itemStatus === "missing")) {
+              const info =
+                s.itemStatus === "armory"
+                  ? "item disponível no **Armory** (pegar/emprestar)"
+                  : "**sem item no Armory** (precisa providenciar)";
+              missingItemLines.push(`• **${s.name}** em **${oc.name}** (\`${s.role}\`) — ${info}`);
+            }
+          }
+        }
+
+        if (missingItemLines.length > 0 && Date.now() - lastMissingItemAlert > ITEM_ALERT_COOLDOWN_MS) {
+          lastMissingItemAlert = Date.now();
+          await channel.send(
+            `🎒 **OC ITEM CHECK (6h):** Membros alocados faltando item obrigatório para o crime:\n${missingItemLines.join("\n")}`
+          );
+        }
       } catch (err) {
         console.error("OC 2.0 monitor error:", err.message);
       }
     }, 2 * 60 * 1000)
   );
 
+  // Monitor de Ranked War & Easy Targets
   monitorIntervals.push(
     setInterval(async () => {
       if (botState !== "running" || !client?.isReady()) return;
@@ -569,6 +716,104 @@ function startMonitors() {
         console.error("War target monitor error:", err.message);
       }
     }, 45 * 1000)
+  );
+
+  // Monitor de Raffle (Dinheiro + Utility Armory)
+  monitorIntervals.push(
+    setInterval(async () => {
+      if (botState !== "running" || !client?.isReady() || !RAFFLE_CHANNEL_ID) return;
+      try {
+        const raffle = loadRaffle();
+        const [fundsRes, armoryNewsRes] = await Promise.all([
+          fetchV1(`faction/?selections=fundsnews&from=${raffle.lastScanTimestamp}`),
+          fetchV1(`faction/?selections=armorynews&from=${raffle.lastScanTimestamp}`),
+        ]);
+
+        const channel = await client.channels.fetch(RAFFLE_CHANNEL_ID).catch(() => null);
+        let changed = false;
+        let maxTs = raffle.lastScanTimestamp;
+
+        // 1. Doações em dinheiro ($200k = 1 raf point; aceita qualquer valor como $2m = 10 pts)
+        for (const [newsId, entry] of Object.entries(fundsRes?.fundsnews || {})) {
+          const keyId = `fund_${newsId}`;
+          if (raffle.processedNewsIds.includes(keyId)) continue;
+          const ts = Number(entry.timestamp || 0);
+          if (ts > maxTs) maxTs = ts;
+
+          const clean = stripHtml(entry.news);
+          const actor = parseNewsActor(entry.news);
+          const moneyMatch = clean.match(/donated\s+\$([\d,]+)\s+to the faction/i);
+
+          if (actor && moneyMatch) {
+            const amount = parseInt(moneyMatch[1].replace(/,/g, ""), 10);
+            if (amount > 0) {
+              const { player, earnedPoints } = creditRaffleValue(raffle, actor.id, actor.name, amount);
+              raffle.processedNewsIds.push(keyId);
+              changed = true;
+
+              if (channel && botState === "running") {
+                const statusTxt =
+                  earnedPoints > 0
+                    ? `ganhou **+${earnedPoints} raf point(s)**! (Total: **${player.points} pts** | Acumulado: **$${player.pendingCash.toLocaleString()}**)`
+                    : `acumulou **$${player.pendingCash.toLocaleString()} / $200,000** para o próximo raf point! (Total: **${player.points} pts**)`;
+                await channel.send(
+                  `🎟️ **Raffle (Cash):** **${player.name} [${actor.id}]** doou **$${amount.toLocaleString()}** e ${statusTxt}`
+                );
+              }
+            }
+          }
+        }
+
+        // 2. Itens depositados no Utility Armory (soma valor de mercado até completar $200k = 1 raf point)
+        for (const [newsId, entry] of Object.entries(armoryNewsRes?.armorynews || {})) {
+          const keyId = `armory_${newsId}`;
+          if (raffle.processedNewsIds.includes(keyId)) continue;
+          const ts = Number(entry.timestamp || 0);
+          if (ts > maxTs) maxTs = ts;
+
+          const clean = stripHtml(entry.news);
+          const actor = parseNewsActor(entry.news);
+          const itemMatch = clean.match(
+            /(?:deposited|donated|added)\s+(\d+)\s*x\s+(.+?)\s+(?:into|to)\s+the faction/i
+          );
+
+          if (actor && itemMatch) {
+            const qty = parseInt(itemMatch[1], 10);
+            const itemName = itemMatch[2].trim();
+            const unitPrice = await getMarketLowestPrice(null, itemName);
+            const totalItemValue = unitPrice * qty;
+
+            raffle.processedNewsIds.push(keyId);
+            changed = true;
+
+            if (totalItemValue > 0) {
+              const { player, earnedPoints } = creditRaffleValue(
+                raffle,
+                actor.id,
+                actor.name,
+                totalItemValue
+              );
+              if (channel && botState === "running") {
+                const statusTxt =
+                  earnedPoints > 0
+                    ? `ganhou **+${earnedPoints} raf point(s)**! (Total: **${player.points} pts** | Acumulado: **$${player.pendingCash.toLocaleString()}**)`
+                    : `acumulou **$${player.pendingCash.toLocaleString()} / $200,000** para o próximo raf point! (Total: **${player.points} pts**)`;
+                await channel.send(
+                  `📦 **Raffle (Armory):** **${player.name} [${actor.id}]** colocou **${qty}x ${itemName}** (~$${totalItemValue.toLocaleString()}) e ${statusTxt}`
+                );
+              }
+            }
+          }
+        }
+
+        if (changed || maxTs > raffle.lastScanTimestamp) {
+          raffle.lastScanTimestamp = maxTs;
+          saveRaffle(raffle);
+        }
+      } catch (err) {
+        console.error("Raffle monitor error:", err.message);
+      }
+    }, 2 * 60 * 1000)
   );
 }
 
@@ -681,12 +926,12 @@ function buildHelpEmbed(sector) {
   if (s === "oc" || s === "ocs") {
     return new EmbedBuilder()
       .setTitle("🕵️ Help — OC 2.0")
-      .setDescription("• `!oc` — Active OCs.\n• `!ocfree` — Available members.\n• `!ocstats` — Win rate & respect.")
+      .setDescription("• `!oc` — Active OCs (shows CPR% & W%).\n• `!ocfree` — Available members.\n• `!ocstats` — Win rate & respect.")
       .setColor(0xe8973f);
   }
   return new EmbedBuilder()
     .setTitle("🤖 Doony — Command Sectors")
-    .setDescription("• `!help-bal` • `!help-war` • `!help-oc` • `!chain` • `!fac` • `!torn <id>`")
+    .setDescription("• `!help-bal` • `!help-war` • `!help-oc` • `!raffle` • `!chain` • `!fac` • `!torn <id>`")
     .setColor(0x9b59b6);
 }
 
@@ -754,6 +999,61 @@ function createDiscordClient() {
       return handleFactionPetition(message, "armory", "Armory", args.slice(1).join(" ") || "Armory item / restock request");
     }
 
+    if (cmd === "raffle") {
+      const raffle = loadRaffle();
+      const entries = Object.entries(raffle.players)
+        .map(([id, p]) => ({ id, ...p }))
+        .filter((p) => p.points > 0 || p.pendingCash > 0)
+        .sort((a, b) => b.points - a.points || b.pendingCash - a.pendingCash);
+
+      const totalPoints = entries.reduce((sum, p) => sum + (p.points || 0), 0);
+      const xanaxPot = Math.floor(totalPoints / 10);
+
+      const lines = entries.length
+        ? entries
+            .map(
+              (p) =>
+                `• **${p.name} [${p.id}]** — **${p.points} raf pt(s)** *(acumulado: $${(p.pendingCash || 0).toLocaleString()} / $200,000)*`
+            )
+            .join("\n")
+        : "*Nenhuma doação registrada ainda.*";
+
+      const embed = new EmbedBuilder()
+        .setTitle("🎟️ Faction Xanax Raffle")
+        .setDescription(
+          `**Total Raf Points:** ${totalPoints} (mínimo: 5)\n` +
+            `**Pote Atual:** **${xanaxPot} Xanax** *(+1 Xanax a cada 10 pts)*\n\n` +
+            lines
+        )
+        .setColor(0xf1c40f);
+      return message.reply({ embeds: [embed] });
+    }
+
+    if (cmd === "raffle-draw") {
+      const raffle = loadRaffle();
+      const pool = [];
+      for (const [id, p] of Object.entries(raffle.players)) {
+        for (let i = 0; i < (p.points || 0); i++) {
+          pool.push({ id, name: p.name, points: p.points });
+        }
+      }
+      if (pool.length < 5) {
+        return message.reply(`⚠️ Mínimo de **5 raf points** necessário para sortear (atual: **${pool.length}**).`);
+      }
+      const winner = pool[Math.floor(Math.random() * pool.length)];
+      const xanaxPot = Math.floor(pool.length / 10);
+      return message.reply(
+        `🎉 **VENCEDOR DA RAFFLE:** **${winner.name} [${winner.id}]** (${winner.points} de ${pool.length} raf points) — Prêmio: **${xanaxPot} Xanax**!`
+      );
+    }
+
+    if (cmd === "raffle-reset") {
+      const raffle = loadRaffle();
+      raffle.players = {};
+      saveRaffle(raffle);
+      return message.reply("🔄 Placar da Raffle resetado!");
+    }
+
     if (cmd === "war" || cmd === "targets") {
       const onlyOkay = cmd === "targets" || ["okay", "targets"].includes(args[1]?.toLowerCase());
       const cacheKey = `war:${onlyOkay ? "okay" : "all"}`;
@@ -796,12 +1096,27 @@ function createDiscordClient() {
         if (!activeOCs.length) return message.reply("No active Organised Crimes 2.0 found.");
         const openSlotsCount = activeOCs.reduce((acc, oc) => acc + oc.slots.filter((s) => !s.uid).length, 0);
         const diffText = Object.keys(recruitingByDiff).sort((a, b) => Number(a) - Number(b)).map((d) => `D${d}: ${recruitingByDiff[d]}`).join(" · ") || "None";
+
         const ocBlocks = activeOCs.slice(0, 8).map((oc) => {
           const badge = stuckOCs.some((s) => s.id === oc.id) ? "🚨 STUCK" : oc.phase === "ready" ? "✅ READY" : oc.phase === "planning" ? "⏳ PLANNING" : "🔍 RECRUITING";
           const timer = oc.executesAt ? `Executes in **${fmtTime(oc.executesAt - now)}**` : oc.timeLeft > 0 ? `~${fmtTime(oc.timeLeft)} left` : `${oc.slots.filter((s) => !s.uid).length} open slot(s)`;
-          const slotLines = oc.slots.map((s) => `• \`${s.role}\`: **${s.name}** — CPR: ${s.cpr !== null ? `${s.cpr}%` : "?"}`).join("\n");
+
+          const slotLines = oc.slots.map((s) => {
+            const cprStr = s.cpr !== null ? `${s.cpr}%` : "?%";
+            const wStr = s.weight !== null ? `${Math.round(s.weight)}%` : "?%";
+            const isRisky = s.uid && s.cpr !== null && s.cpr < CPR_WARN && (s.weight ?? 0) >= WEIGHT_HIGH;
+            const itemFlag =
+              s.itemStatus === "armory"
+                ? " 📦 *(Armory)*"
+                : s.itemStatus === "missing"
+                ? " ❌ *(No item)*"
+                : "";
+            return `• \`${s.role}\`: **${s.name}** — CPR: **${cprStr}** | W: **${wStr}**${isRisky ? " ⚠️" : ""}${itemFlag}`;
+          }).join("\n");
+
           return `**${oc.name}** (D${oc.difficulty}) [${badge}] — ${timer}\n${slotLines}`;
         });
+
         const embed = new EmbedBuilder()
           .setTitle("⚔ Faction OC 2.0 Dashboard")
           .setDescription(`**Active:** ${activeOCs.length} | **Open Slots:** ${openSlotsCount} | **Stuck:** ${stuckOCs.length} | **Free:** ${freeMembers.length} (+${freeRecruits.length} recruits)\n**Recruiting:** ${diffText}\n\n${ocBlocks.join("\n\n")}`)
@@ -914,7 +1229,7 @@ async function applyBotState(targetState) {
 
 async function sendWebhook(content) {
   if (!EBAH_GENERAL_WEBHOOK) {
-    throw new Error("EBAH_GENERAL_WEBHOOK não configurado nas variáveis do Koyeb.");
+    throw new Error("EBAH_GENERAL_WEBHOOK não configurado nas variáveis do .env.");
   }
   const res = await fetch(EBAH_GENERAL_WEBHOOK, {
     method: "POST",
@@ -924,7 +1239,7 @@ async function sendWebhook(content) {
   if (!res.ok) throw new Error(`Webhook retornou HTTP ${res.status}`);
 }
 
-// ─── PAINEL WEB PARA CELULAR (KOYEB) ────────────────────────────────────────
+// ─── PAINEL WEB PARA CELULAR ────────────────────────────────────────────────
 const app = express();
 app.use(express.json());
 
@@ -982,7 +1297,7 @@ app.get("/", (req, res) => {
 
     <div class="grid">
       <button class="report" onclick="sendReport()">Report issues (chamar Luiz no #general)</button>
-      <button class="help" onclick="sendHelp()">Help (chamar Gemmie no #general)</button>
+      <button class="help" onclick="sendHelp()">Help (chamar Gemmie no canal OWWS)</button>
     </div>
 
     <div class="log" id="log">Pronto.</div>
@@ -1033,7 +1348,7 @@ app.get("/", (req, res) => {
       const who = document.getElementById("who").value.trim() || "Membro";
       const question = document.getElementById("msg").value.trim();
       if (!question) return (logEl.textContent = "⚠️ Escreva a dúvida antes de chamar a Gemmie.");
-      logEl.textContent = "Chamando a Gemmie no #general...";
+      logEl.textContent = "Chamando a Gemmie no canal da OWWS...";
       const r = await fetch("/api/help", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1089,7 +1404,7 @@ app.post("/api/help", async (req, res) => {
   try {
     const targetWebhook = process.env.OWWS_HELP_WEBHOOK || EBAH_GENERAL_WEBHOOK;
     if (!targetWebhook) throw new Error("Nenhum webhook configurado no .env");
-    
+
     await fetch(targetWebhook, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1100,6 +1415,7 @@ app.post("/api/help", async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+
 app.listen(PORT, async () => {
   console.log(`[Web Switch] Listening on port ${PORT}`);
   try {
