@@ -488,4 +488,4 @@ async function analyzeFactionOCs() {
       const uid = sl.user?.id ? String(sl.user.id) : null;
       const role = sl.position_info?.label || sl.position || "Unknown";
       const cpr = sl.checkpoint_pass_rate ?? null;
-      const weight = getWeight(oc.name
+      const weight = getWeight(oc.name || "", role);
