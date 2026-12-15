@@ -878,8 +878,9 @@ function startMonitors() {
           const clean = stripHtml(entry.news);
           const actor = parseNewsActor(entry.news);
 
+          // Matches faction armory news: "Sir_Donavat deposited 1x Xanax" / "Ryu_Shin_ deposited 200x Pepper Spray"
           const itemMatch = clean.match(
-            /(?:deposited|donated|added|placed|put)\s+(\d+)\s*x?\s+(.+?)\s+(?:into|to)\s+(?:the\s+)?faction(?:'s)?(?:\s+[a-z0-9_-]+)*\s+armory/i
+            /(?:deposited|donated|added|placed|put)\s+(\d+)\s*x?\s+(.+?)(?:\s+(?:into|to)\s+.+?'s\s+armory)?$/i
           );
 
           if (actor && itemMatch) {
@@ -925,7 +926,7 @@ function startMonitors() {
       } catch (err) {
         console.error("Raffle monitor error:", err.message);
       }
-    }, 2 * 60 * 1000)
+    }, 60 * 1000)
   );
 }
 
@@ -1534,7 +1535,7 @@ app.get("/", (req, res) => {
       logEl.textContent = "Sending report to #general...";
       const r = await fetch("/api/report", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-pin": pin },
         body: JSON.stringify({ who, issue })
       });
       const d = await r.json();
